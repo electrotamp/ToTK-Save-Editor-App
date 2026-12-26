@@ -1,10 +1,6 @@
 #include "app/app_state.hpp"
 
-#include "util/perf_trace.hpp"
-
-#if defined(__SWITCH__)
 #include "platform/switch_save_mount.hpp"
-#endif
 
 namespace totk {
 
@@ -13,31 +9,40 @@ AppState& AppState::instance() {
     return state;
 }
 
-bool AppState::adjustGridZoom(int direction) {
-    if (direction == 0) return false;
-
-    const int next = gridZoomPercent_ + direction * ui::kIconGridZoomStep;
-    if (next < ui::kIconGridZoomMin || next > ui::kIconGridZoomMax) {
-        return false;
-    }
-
-    gridZoomPercent_ = next;
-    return true;
-}
-
 void AppState::preloadSaveSlots() {
-    TOTK_PERF_SCOPE("startup.preloadSaveSlots");
-#if defined(__SWITCH__)
     if (!SwitchSaveMount::isMounted()) {
         SwitchSaveMount::initialize();
         if (SwitchSaveMount::isMounted()) {
             saveRoot_ = SwitchSaveMount::saveRoot();
+            saveSourceLabel_ = SwitchSaveMount::mountedUserName();
         }
     }
-#endif
 
     preloadedSlots_ = SaveEditor::scanSaveDirectory(saveRoot_);
-    saveSlotsPreloaded_ = true;
+}
+
+void AppState::closeCurrentSave() {
+    editor_.unload();
+    currentSavePath_.clear();
+    ++saveSourceRevision_;
+}
+
+void AppState::openSaveFolder(const std::string& root, const std::string& label) {
+    closeCurrentSave();
+    saveRoot_ = root;
+    saveSourceLabel_ = label;
+    preloadedSlots_ = SaveEditor::scanSaveDirectory(saveRoot_);
+}
+
+void AppState::openSaveFile(const std::string& progressPath) {
+    closeCurrentSave();
+    saveRoot_.clear();
+    saveSourceLabel_ = progressPath;
+    preloadedSlots_ = {SaveEditor::describeSaveFile(progressPath)};
+}
+
+bool AppState::consoleThumbnailsApply() const {
+    return currentSavePath_.rfind("totk:/slot_", 0) == 0;
 }
 
 }  // namespace totk

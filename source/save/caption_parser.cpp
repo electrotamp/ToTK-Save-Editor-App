@@ -18,9 +18,7 @@ constexpr uint32_t kHashMonth = 0xDFD840D3u;
 constexpr uint32_t kHashDay = 0xBD46F485u;
 constexpr uint32_t kHashAutosave = 0x25F03CAAu;
 constexpr uint32_t kHashJpeg = 0x63696a32u;
-// Points to a fixed 64-byte block: locationId, then mapLayer immediately
-// after locationId's null terminator (both plain null-terminated ASCII, not
-// length-prefixed) — verified 2026-08-11 against a real caption.sav.
+// Points to 64 bytes: the location id, then the map layer, both ending in a null.
 constexpr uint32_t kHashLocation = 0xF74E0E8Eu;
 
 bool readBoolByHash(const MarcFile& file, uint32_t targetHash, bool& out) {
@@ -98,8 +96,8 @@ bool CaptionParser::loadFromFile(const std::string& path, CaptionMetadata& out, 
                 const size_t end = start + static_cast<size_t>(jpegSize);
                 if (end <= file.size() && end > start) {
                     out.thumbnailJpeg = file.readBytes(start, jpegSize);
-                    if (out.thumbnailJpeg.size() < 3 || out.thumbnailJpeg[0] != 0xFF ||
-                        out.thumbnailJpeg[1] != 0xD8 || out.thumbnailJpeg[2] != 0xFF) {
+                    if (out.thumbnailJpeg.size() < 3 || out.thumbnailJpeg[0] != 0xFF || out.thumbnailJpeg[1] != 0xD8 ||
+                        out.thumbnailJpeg[2] != 0xFF) {
                         out.thumbnailJpeg.clear();
                     }
                 }
@@ -113,9 +111,6 @@ bool CaptionParser::loadFromFile(const std::string& path, CaptionMetadata& out, 
 std::string CaptionParser::displayLocationName(const CaptionMetadata& meta) {
     if (meta.locationId.empty()) return {};
 
-    // Prefer the real in-game name from the extracted message-archive table
-    // (see location_names.hpp) over the heuristic prettifier below, which is
-    // only a rough approximation of the actual localized text.
     const auto& table = LocationNames::instance();
     if (meta.mapLayer == "Sky" || meta.mapLayer == "Underground") {
         const std::string layered = table.lookup(meta.locationId + "_" + meta.mapLayer);
@@ -126,7 +121,6 @@ std::string CaptionParser::displayLocationName(const CaptionMetadata& meta) {
 
     std::string s = meta.locationId;
 
-    // Strip a recognized category prefix, if present.
     static const char* kPrefixes[] = {"Cave_", "Dungeon_", "Field_", "Castle_", "Town_", "Room_"};
     for (const char* prefix : kPrefixes) {
         const size_t len = std::char_traits<char>::length(prefix);
@@ -136,9 +130,7 @@ std::string CaptionParser::displayLocationName(const CaptionMetadata& meta) {
         }
     }
 
-    // Drop a trailing "_<digits>" instance-number suffix (e.g. the "_0018"
-    // distinguishing this specific cave from every other "CentralHyrule"
-    // cave) — not meaningful to a player.
+    // The number only tells apart places with the same name.
     const size_t lastUnderscore = s.find_last_of('_');
     if (lastUnderscore != std::string::npos && lastUnderscore + 1 < s.size()) {
         bool allDigits = true;
@@ -151,8 +143,7 @@ std::string CaptionParser::displayLocationName(const CaptionMetadata& meta) {
         if (allDigits) s = s.substr(0, lastUnderscore);
     }
 
-    // Split CamelCase / camelCase into separate words ("CentralHyrule" ->
-    // "Central Hyrule"), and turn remaining underscores into spaces.
+    // "CentralHyrule" becomes "Central Hyrule".
     std::string pretty;
     for (size_t i = 0; i < s.size(); ++i) {
         const char c = s[i];
@@ -160,15 +151,14 @@ std::string CaptionParser::displayLocationName(const CaptionMetadata& meta) {
             if (!pretty.empty() && pretty.back() != ' ') pretty += ' ';
             continue;
         }
-        if (i > 0 && std::isupper(static_cast<unsigned char>(c)) && std::islower(static_cast<unsigned char>(s[i - 1]))) {
+        if (i > 0 && std::isupper(static_cast<unsigned char>(c)) &&
+            std::islower(static_cast<unsigned char>(s[i - 1]))) {
             pretty += ' ';
         }
         pretty += c;
     }
     if (pretty.empty()) pretty = meta.locationId;
 
-    // Map layer qualifier — only worth showing for the non-default layers;
-    // "Ground" (ordinary surface) doesn't need calling out.
     if (meta.mapLayer == "Underground") {
         pretty += " (Depths)";
     } else if (meta.mapLayer == "Sky") {
@@ -176,63 +166,6 @@ std::string CaptionParser::displayLocationName(const CaptionMetadata& meta) {
     }
 
     return pretty;
-}
-
-void CaptionParser::debugDumpHashTable(const std::string& path) {
-    MarcFile file;
-    if (!file.loadFromFile(path)) {
-        TOTK_LOG("caption dump: failed to open %s", path.c_str());
-        return;
-    }
-    TOTK_LOG("caption dump: === %s (size=%zu) ===", path.c_str(), file.size());
-
-    for (size_t offset = 0x28; offset < 0x1C0; offset += 8) {
-        const uint32_t hash = file.readU32(offset);
-        const uint32_t value = file.readU32(offset + 4);
-        if (hash == 0 && value == 0) continue;  // empty/unused slot
-
-        const char* known = "?";
-        if (hash == kHashYear) known = "Year";
-        else if (hash == kHashMonth) known = "Month";
-        else if (hash == kHashDay) known = "Day";
-        else if (hash == kHashHour) known = "Hour";
-        else if (hash == kHashMinute) known = "Minute";
-        else if (hash == kHashAutosave) known = "Autosave";
-        else if (hash == kHashJpeg) known = "JpegOffset";
-
-        TOTK_LOG("caption dump: off=0x%03zx hash=0x%08X value=%u (0x%08X) known=%s", offset, hash, value, value,
-                  known);
-
-        // Unknown slot: try treating value as an offset to a length-prefixed
-        // blob — the same layout the JPEG field uses (hash -> offset, then a
-        // u32 length followed by that many bytes at that offset) — and peek
-        // for short, printable text. A location name would very likely be
-        // stored this way if it's stored at all, since embedded strings in
-        // this save format aren't fixed-width.
-        if (known[0] == '?' && static_cast<size_t>(value) + 4 < file.size()) {
-            const uint32_t len = file.readU32(value);
-            if (len > 0 && len <= 64) {
-                const size_t start = static_cast<size_t>(value) + 4;
-                if (start + len <= file.size()) {
-                    const auto bytes = file.readBytes(start, len);
-                    bool printable = true;
-                    for (uint8_t b : bytes) {
-                        if (b != 0 && (b < 0x20 || b > 0x7E)) {
-                            printable = false;
-                            break;
-                        }
-                    }
-                    if (printable) {
-                        const std::string text(bytes.begin(), bytes.end());
-                        TOTK_LOG("caption dump:   -> candidate text @offset=%u len=%u: \"%s\"", value, len,
-                                  text.c_str());
-                    }
-                }
-            }
-        }
-    }
-
-    TOTK_LOG("caption dump: === end %s ===", path.c_str());
 }
 
 }  // namespace totk

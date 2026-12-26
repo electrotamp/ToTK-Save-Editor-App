@@ -24,11 +24,7 @@ public:
 
     bool loaded() const { return loaded_; }
     const std::string& name() const { return name_; }
-    const std::string& sourcePath() const { return sourcePath_; }
 
-    // Start at the SD root so importing a theme never creates or requires an
-    // app-specific themes folder. Users can keep theme files wherever they
-    // already organize Switch content.
     static constexpr const char* kImportDirectory = "sdmc:/";
     static constexpr const char* kActiveThemePath = "sdmc:/switch/totk-save-editor/active_editor_theme.json";
 

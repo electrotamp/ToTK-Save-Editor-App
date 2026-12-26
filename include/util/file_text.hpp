@@ -15,8 +15,9 @@ struct FileBrowserEntry {
     bool isDirectory = false;
 };
 
-// extensionFilter: when non-empty, only files ending in it (case-insensitive,
-// e.g. ".json" or ".cai") are listed; directories always pass through.
-std::vector<FileBrowserEntry> listDirectoryEntries(const std::string& directoryPath, const std::string& extensionFilter);
+// extensionFilter, if set, limits the files to that ending in any case, such as ".cai". Folders are
+// always listed.
+std::vector<FileBrowserEntry> listDirectoryEntries(const std::string& directoryPath,
+                                                   const std::string& extensionFilter);
 
 }  // namespace totk

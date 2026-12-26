@@ -16,7 +16,7 @@ public:
     void setValue(long value, bool silent = false);
     long getValue() const { return value_; }
 
-  private:
+private:
     void updateUI();
     int maxInputLengthForRange() const;
 

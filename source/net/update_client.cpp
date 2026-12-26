@@ -1,38 +1,30 @@
 #include "net/update_client.hpp"
 
 #include "net/http_client.hpp"
+#include "platform/update_install.h"
 #include "util/file_text.hpp"
 #include "util/totk_log.hpp"
 
-#include <borealis.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
-#include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
 
-#if defined(__SWITCH__)
+#include <mbedtls/sha256.h>
 #include <switch.h>
-#endif
-
-#ifndef APP_VERSION_STRING
-#define APP_VERSION_STRING "0.0.0"
-#endif
 
 namespace totk::net {
 
 namespace {
 
-// Real published releases (confirmed 2026-08-25) — see updater_feature_research
-// project memory for why this isn't the repo the local git `origin` remote
-// points to.
-constexpr const char* kReleasesApiUrl =
-    "https://api.github.com/repos/electrotamp/ToTK-Save-Editor-App/releases/latest";
+constexpr const char* kReleasesApiUrl = "https://api.github.com/repos/electrotamp/ToTK-Save-Editor-App/releases/latest";
 constexpr const char* kAssetName = "totk_save_editor.nro";
-constexpr const char* kInstallPath = "sdmc:/switch/totk-save-editor/totk_save_editor.nro";
-constexpr const char* kTempPath = "sdmc:/switch/totk-save-editor/totk_save_editor.nro.update";
 constexpr const char* kSettingsPath = "sdmc:/switch/totk-save-editor/update_settings.json";
 
 std::vector<int> parseVersionParts(const std::string& version) {
@@ -63,7 +55,9 @@ std::string stripLeadingV(const std::string& tag) {
 
 }  // namespace
 
-std::string currentVersionString() { return APP_VERSION_STRING; }
+std::string currentVersionString() {
+    return APP_VERSION_STRING;
+}
 
 bool isNewerVersion(const std::string& latest, const std::string& current) {
     const std::vector<int> latestParts = parseVersionParts(latest);
@@ -77,157 +71,188 @@ bool isNewerVersion(const std::string& latest, const std::string& current) {
     return false;
 }
 
+bool parseLatestRelease(const std::string& text, UpdateInfo& outInfo, std::string& error) {
+    outInfo = {};
+    try {
+        const nlohmann::json json = nlohmann::json::parse(text);
+        outInfo.version = stripLeadingV(json.at("tag_name").get<std::string>());
+        for (const auto& asset : json.at("assets")) {
+            if (asset.at("name").get<std::string>() != kAssetName) continue;
+            outInfo.downloadUrl = asset.at("browser_download_url").get<std::string>();
+            outInfo.size = asset.at("size").get<uint64_t>();
+            const std::string digest = asset.at("digest").get<std::string>();
+            const std::string kind = "sha256:";
+            if (digest.rfind(kind, 0) == 0) outInfo.sha256 = digest.substr(kind.size());
+            break;
+        }
+    } catch (const std::exception&) {
+        error = "Could not read release info (unexpected response).";
+        return false;
+    }
+    if (outInfo.version.empty()) {
+        error = "Release response had no version tag.";
+        return false;
+    }
+    if (outInfo.downloadUrl.rfind("https://", 0) != 0) {
+        error = "Latest release has no " + std::string(kAssetName) + " asset.";
+        return false;
+    }
+    if (outInfo.sha256.size() != 64 || outInfo.size == 0) {
+        error = "The latest release can't be verified.";
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
 bool fetchLatestRelease(UpdateInfo& outInfo, std::string& error) {
     const HttpResponse response = HttpClient::get(kReleasesApiUrl);
     if (!response.success) {
         error = response.error.empty() ? "Failed to reach GitHub." : response.error;
         return false;
     }
-
-    const std::string text(response.body.begin(), response.body.end());
-    const nlohmann::json json = nlohmann::json::parse(text, nullptr, false);
-    if (json.is_discarded() || !json.is_object()) {
-        error = "Could not read release info (unexpected response).";
-        return false;
-    }
-
-    outInfo.version = stripLeadingV(json.value("tag_name", ""));
-    outInfo.releaseUrl = json.value("html_url", "");
-    if (outInfo.version.empty()) {
-        error = "Release response had no version tag.";
-        return false;
-    }
-
-    for (const auto& asset : json.value("assets", nlohmann::json::array())) {
-        if (asset.value("name", "") == kAssetName) {
-            outInfo.downloadUrl = asset.value("browser_download_url", "");
-            break;
-        }
-    }
-    if (outInfo.downloadUrl.empty()) {
-        error = "Latest release has no " + std::string(kAssetName) + " asset.";
-        return false;
-    }
-
-    error.clear();
-    return true;
+    return parseLatestRelease(std::string(response.body.begin(), response.body.end()), outInfo, error);
 }
 
-bool downloadUpdate(const UpdateInfo& info, std::string& error) {
-#if !defined(__SWITCH__)
-    (void)info;
-    error = "Updates can only be installed on Nintendo Switch.";
-    return false;
-#else
-    if (info.downloadUrl.empty()) {
-        error = "No download URL.";
-        return false;
-    }
+namespace {
 
-    const HttpResponse response = HttpClient::get(info.downloadUrl);
-    if (!response.success) {
-        error = response.error.empty() ? "Download failed." : response.error;
-        return false;
-    }
-    if (response.body.empty()) {
-        error = "Downloaded file was empty.";
-        return false;
-    }
+std::atomic<UpdateDownload::State> gState{UpdateDownload::State::Idle};
+std::atomic<bool> gCancel{false};
+std::atomic<int> gPercent{0};
+std::mutex gErrorMutex;
+std::string gError;
+std::thread gThread;
 
-    if (!totk::ensureParentDirectory(kTempPath)) {
-        error = "Could not create install directory on SD card.";
-        return false;
+void fail(const std::string& message) {
+    TOTK_LOG("updater: %s", message.c_str());
+    {
+        std::lock_guard<std::mutex> lock(gErrorMutex);
+        gError = message;
     }
-
-    FILE* file = fopen(kTempPath, "wb");
-    if (!file) {
-        error = "Could not open a temp file for writing on the SD card (errno " + std::to_string(errno) + ": " +
-                 strerror(errno) + ").";
-        return false;
-    }
-    const size_t written = fwrite(response.body.data(), 1, response.body.size(), file);
-    fclose(file);
-    if (written != response.body.size()) {
-        TOTK_LOG("updater: fwrite wrote %zu of %zu bytes to temp file, errno=%d (%s)", written,
-                  response.body.size(), errno, strerror(errno));
-        remove(kTempPath);
-        error = "Failed to write the update to the SD card.";
-        return false;
-    }
-
-    TOTK_LOG("updater: downloaded version=%s to %s (relaunch required to finish installing)", info.version.c_str(),
-              kTempPath);
-    error.clear();
-    return true;
-#endif
+    gState = UpdateDownload::State::Failed;
 }
 
-void finalizePendingUpdate() {
-#if defined(__SWITCH__)
-    FILE* probe = fopen(kTempPath, "rb");
-    if (!probe) return;  // nothing pending
-    fclose(probe);
-
-    // remove()+rename() rather than rename()-over-existing: libnx's sdmc
-    // devoptab isn't guaranteed to overwrite an existing destination.
-    if (remove(kInstallPath) != 0 && errno != ENOENT) {
-        TOTK_LOG("updater: finalize remove(%s) failed errno=%d (%s)", kInstallPath, errno, strerror(errno));
+// Reads the file back from the SD card, so a bad write is caught too.
+std::string sha256OfFile(const std::string& path) {
+    FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file) return {};
+    mbedtls_sha256_context context;
+    mbedtls_sha256_init(&context);
+    mbedtls_sha256_starts_ret(&context, 0);
+    std::vector<unsigned char> buffer(256 * 1024);
+    size_t count = 0;
+    while (!gCancel && (count = std::fread(buffer.data(), 1, buffer.size(), file)) > 0) {
+        mbedtls_sha256_update_ret(&context, buffer.data(), count);
     }
-    if (rename(kTempPath, kInstallPath) == 0) {
-        TOTK_LOG("updater: finalized pending update at %s", kInstallPath);
+    const bool readOk = !std::ferror(file);
+    std::fclose(file);
+    unsigned char digest[32];
+    mbedtls_sha256_finish_ret(&context, digest);
+    mbedtls_sha256_free(&context);
+    if (!readOk) return {};
+    std::string hex;
+    for (unsigned char byte : digest) {
+        hex += "0123456789abcdef"[byte >> 4];
+        hex += "0123456789abcdef"[byte & 15];
+    }
+    return hex;
+}
+
+void runDownload(const UpdateInfo& info) {
+    const std::string path = totk_update_download_path();
+    s64 freeBytes = 0;
+    FsFileSystem* card = fsdevGetDeviceFileSystem("sdmc");
+    if (card && R_SUCCEEDED(fsFsGetFreeSpace(card, "/", &freeBytes)) &&
+        static_cast<uint64_t>(freeBytes) < info.size + 4 * 1024 * 1024) {
+        fail("There is not enough free space on the SD card.");
         return;
     }
-    const int renameErrno = errno;
-    TOTK_LOG("updater: finalize rename(%s -> %s) failed errno=%d (%s); leaving temp file for next launch",
-              kTempPath, kInstallPath, renameErrno, strerror(renameErrno));
-#endif
+    totk::ensureParentDirectory(path);
+
+    std::string error;
+    const bool downloaded = HttpClient::download(
+        info.downloadUrl, path, info.size,
+        [&info](uint64_t done) {
+            gPercent = static_cast<int>(std::min<uint64_t>(100, done * 100 / info.size));
+            return !gCancel.load();
+        },
+        error);
+    if (downloaded && !gCancel) {
+        gState = UpdateDownload::State::Checking;
+        const std::string hash = sha256OfFile(path);
+        if (!gCancel && (hash != info.sha256 || !totk_update_valid_app(path.c_str(), info.size))) {
+            std::remove(path.c_str());
+            fail("The downloaded file is damaged. Nothing was changed; please try again.");
+            return;
+        }
+    }
+    if (gCancel) {
+        std::remove(path.c_str());
+        gState = UpdateDownload::State::Cancelled;
+    } else if (!downloaded) {
+        std::remove(path.c_str());
+        fail("The download did not finish (" + error + "). Nothing was changed.");
+    } else {
+        TOTK_LOG("updater: version %s downloaded and verified", info.version.c_str());
+        gState = UpdateDownload::State::Ready;
+    }
 }
 
-bool relaunchIntoUpdatedApp() {
-#if !defined(__SWITCH__)
-    return false;
-#else
-    if (!envHasNextLoad()) {
-        TOTK_LOG("updater: envHasNextLoad()=false, cannot auto-relaunch");
-        return false;
+}  // namespace
+
+void UpdateDownload::begin(const UpdateInfo& info) {
+    if (state() == State::Downloading || state() == State::Checking) return;
+    if (gThread.joinable()) gThread.join();
+    gCancel = false;
+    gPercent = 0;
+    gState = State::Downloading;
+    try {
+        gThread = std::thread([info]() {
+            appletSetAutoSleepDisabled(true);
+            try {
+                runDownload(info);
+            } catch (const std::exception& ex) {
+                fail(std::string("Update failed: ") + ex.what());
+            }
+            appletSetAutoSleepDisabled(false);
+        });
+    } catch (const std::exception& ex) {
+        fail(std::string("Could not start the download: ") + ex.what());
     }
-    // Chain-load the temp file, NOT the install path: the install path's
-    // .nro is still open/in-use as this very process (real-hardware
-    // confirmed 2026-08-25 — overwriting it directly fails with EIO even
-    // via a plain fopen(\"wb\")). Loading from a different file sidesteps
-    // that entirely; finalizePendingUpdate() moves it into place on the
-    // next startup, once it's no longer the active file.
-    const Result rc = envSetNextLoad(kTempPath, "");
-    if (R_FAILED(rc)) {
-        TOTK_LOG("updater: envSetNextLoad failed rc=0x%x", rc);
-        return false;
-    }
-    TOTK_LOG("updater: relaunching into downloaded update (will finalize on next startup)");
-    brls::Application::quit();
-    return true;
-#endif
+}
+
+void UpdateDownload::cancel() {
+    gCancel = true;
+}
+UpdateDownload::State UpdateDownload::state() {
+    return gState;
+}
+int UpdateDownload::percent() {
+    return gPercent;
+}
+
+std::string UpdateDownload::error() {
+    std::lock_guard<std::mutex> lock(gErrorMutex);
+    return gError;
+}
+
+void UpdateDownload::stopAndWait() {
+    gCancel = true;
+    if (gThread.joinable()) gThread.join();
 }
 
 bool autoCheckEnabled() {
-#if !defined(__SWITCH__)
-    return false;
-#else
     const std::string text = totk::loadFileText(kSettingsPath);
     if (text.empty()) return true;
     const nlohmann::json json = nlohmann::json::parse(text, nullptr, false);
     if (json.is_discarded() || !json.is_object()) return true;
     return json.value("auto_check_enabled", true);
-#endif
 }
 
 void setAutoCheckEnabled(bool enabled) {
-#if defined(__SWITCH__)
     nlohmann::json json;
     json["auto_check_enabled"] = enabled;
     totk::writeFileText(kSettingsPath, json.dump(2));
-#else
-    (void)enabled;
-#endif
 }
 
 }  // namespace totk::net

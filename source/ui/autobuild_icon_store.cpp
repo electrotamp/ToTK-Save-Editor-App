@@ -13,9 +13,7 @@ constexpr const char* kIconDirectory = "sdmc:/switch/totk-save-editor/autobuild_
 }  // namespace
 
 std::string autobuildIconKey(const std::vector<uint8_t>& combinedActorInfo) {
-    // FNV-1a/64 is sufficient here: this is a stable local content identity,
-    // not a security boundary. Include the length so malformed/truncated
-    // blobs cannot share the normal 6688-byte namespace accidentally.
+    // FNV-1a, which only has to tell blueprints apart.
     uint64_t hash = 14695981039346656037ULL;
     for (const uint8_t byte : combinedActorInfo) {
         hash ^= byte;

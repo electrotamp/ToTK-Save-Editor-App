@@ -3,3 +3,7 @@
 *.nacp
 build-switch/
 build-desktop/
+
+# Words the release check looks for; kept off GitHub on purpose.
+scripts/release_check_private.txt
+__pycache__/

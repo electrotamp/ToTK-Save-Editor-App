@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -13,28 +14,26 @@ struct HttpResponse {
     std::string error;
 };
 
-// Thin libcurl wrapper (switch-curl + switch-mbedtls portlibs). Every call
-// here is blocking network I/O — callers must run it off the UI thread via
-// brls::async and marshal results back through brls::sync, same as the rest
-// of the app's async work. Not thread-safe to call concurrently from multiple
-// threads.
+// Network requests through libcurl. Every call blocks, so run them with brls::async and return to
+// the UI with brls::sync.
 class HttpClient {
 public:
-    // Brings up libnx sockets + libcurl global state. Call once during app
-    // startup before any get() call; safe to call more than once.
+    // Call once at startup, before any request.
     static void initialize();
     static void shutdown();
 
     static HttpResponse get(const std::string& url);
 
-    // Fetches every URL concurrently on a shared libcurl multi-handle (real
-    // network-level concurrency via non-blocking sockets, no extra OS
-    // threads — see http_client.cpp) instead of one full connection+TLS
-    // handshake at a time. Still a single blocking call from the caller's
-    // point of view — run it via brls::async like get(). Empty strings in
-    // `urls` are skipped (their response is left unsuccessful) so callers
-    // can pass a sparse list without pre-filtering. Results are returned in
-    // the same order as `urls`.
+    // Downloads a large file into memory, then writes it to `path` in one go
+    // (replacing it). There is no overall time limit: a slow connection may
+    // take minutes. A dropped or stalled one is continued where it stopped, until
+    // several tries in a row add nothing. HTTPS only. onProgress gets the
+    // bytes so far and returns false to cancel.
+    static bool download(const std::string& url, const std::string& path, uint64_t expectedSize,
+                         const std::function<bool(uint64_t)>& onProgress, std::string& error);
+
+    // Fetches several URLs at the same time and returns the results in the same order. Empty strings
+    // are skipped, and their result stays unsuccessful.
     static std::vector<HttpResponse> getMany(const std::vector<std::string>& urls);
 };
 

@@ -25,9 +25,6 @@ namespace {
 
 constexpr int kGridColumns = 3;
 
-// Cards live two levels deep (listBox -> row Box -> card Box), unlike the
-// old flat row list, so finding the first focusable view for initial focus
-// needs a real recursive search rather than a direct-children scan.
 brls::View* findFirstFocusable(brls::View* view) {
     if (!view) return nullptr;
     if (view->isFocusable()) return view;
@@ -69,10 +66,7 @@ public:
         const auto favoriteSlots = editor.autobuilderFavoriteSlots();
         const auto& allSlots = editor.autobuilderSlots();
 
-        // Same batched-mount pattern as TabHostActivity::buildAutobuildTab.
-        // The cache reader resolves each slotValue/Index against the newest
-        // lifetime Draft filename; physical array position is only used to
-        // attach the result to the right card.
+        // All thumbnails in one go, so the cache is mounted only once.
         std::vector<size_t> iconKeys;
         std::vector<size_t> iconDraftPositions;
         for (const auto& slot : favoriteSlots) {
@@ -88,18 +82,15 @@ public:
             iconDraftPositions.push_back(static_cast<size_t>(slot.index));
         }
         auto iconBytes = std::make_shared<std::vector<std::vector<uint8_t>>>();
-        totk::SwitchSaveMount::readAutobuildDraftIcons(iconKeys, *iconBytes);
+        if (AppState::instance().consoleThumbnailsApply()) {
+            totk::SwitchSaveMount::readAutobuildDraftIcons(iconKeys, *iconBytes);
+        } else {
+            iconBytes->assign(iconKeys.size(), {});
+        }
         auto positionToIconIndex = std::make_shared<std::unordered_map<size_t, size_t>>();
         for (size_t i = 0; i < iconDraftPositions.size(); ++i) (*positionToIconIndex)[iconDraftPositions[i]] = i;
 
-        // Icons are populated after both grids exist, staggered across
-        // frames (see applyAutobuildIconsStaggered) rather than decoded
-        // synchronously while building the cards — confirmed on real
-        // hardware 2026-08-19 that doing this many in one frame risks a hard
-        // crash. iconBytes/positionToIconIndex are shared_ptrs (not
-        // per-closure copies, not references) because these loaders run
-        // later, on future frames, after this function has already
-        // returned.
+        // Runs over later frames, so what it needs is shared rather than referenced.
         auto loadIconFor = [iconBytes, positionToIconIndex](size_t draftPosition,
                                                             const std::vector<uint8_t>& blueprint) {
             return [iconBytes, positionToIconIndex, draftPosition, blueprint](brls::Image* thumb) {
@@ -121,14 +112,14 @@ public:
 
         auto* favoritesHeader = new brls::Header();
         favoritesHeader->setTitle("Favorites (" + std::to_string(occupiedFavorites) + "/" +
-                                   std::to_string(totk::SaveEditor::kMaxAutobuildFavorites) + ")");
+                                  std::to_string(totk::SaveEditor::kMaxAutobuildFavorites) + ")");
         listBox->addView(favoritesHeader);
 
         std::vector<AutobuildCardSpec> favoriteCards;
         for (const auto& slot : favoriteSlots) {
             AutobuildCardSpec spec;
             spec.title = "Favorite " + std::to_string(slot.favoriteIndex + 1);
-            spec.statusText = slot.occupied ? "Build present — will be overwritten" : "Empty";
+            spec.statusText = slot.occupied ? "In use, will be replaced" : "Empty";
             spec.statusColor = slot.occupied ? nvgRGB(120, 200, 120) : nvgRGB(140, 140, 140);
 
             const int favoriteIndex = slot.favoriteIndex;
@@ -147,10 +138,10 @@ public:
         buildAutobuildCardGrid(listBox, kGridColumns, favoriteCards, &favoriteThumbs);
         for (size_t i = 0; i < favoriteSlots.size(); ++i) {
             pendingThumbs.push_back(favoriteThumbs[i]);
-            pendingLoaders.push_back(favoriteSlots[i].occupied
-                                         ? loadIconFor(favoriteSlots[i].draftPosition,
-                                                       allSlots[favoriteSlots[i].draftPosition].blueprint)
-                                                                : std::function<bool(brls::Image*)>{});
+            pendingLoaders.push_back(
+                favoriteSlots[i].occupied
+                    ? loadIconFor(favoriteSlots[i].draftPosition, allSlots[favoriteSlots[i].draftPosition].blueprint)
+                    : std::function<bool(brls::Image*)>{});
         }
 
         auto* historyHeader = new brls::Header();
@@ -161,13 +152,12 @@ public:
         std::vector<AutobuildCardSpec> historyCards;
         AutobuildCardSpec newestHistory;
         newestHistory.title = "New History Entry";
-        newestHistory.statusText = "Adds newest; replaces oldest unfavorited entry";
+        newestHistory.statusText = "Replaces the oldest build that isn't a Favorite";
         newestHistory.statusColor = nvgRGB(150, 160, 210);
         auto onPicked = onPicked_;
         newestHistory.onSelect = [onPicked]() {
             AutobuildImportTarget target;
             target.isFavorite = false;
-            target.historyDraftPosition = -1;
             brls::Application::popActivity(brls::TransitionAnimation::FADE, [target, onPicked]() {
                 if (onPicked) onPicked(target);
             });
@@ -175,8 +165,7 @@ public:
         historyCards.push_back(std::move(newestHistory));
         buildAutobuildCardGrid(listBox, kGridColumns, historyCards, nullptr);
 
-        applyAutobuildIconsStaggered(pendingThumbs, pendingLoaders,
-                                      [aliveFlag = aliveFlag_]() { return *aliveFlag; });
+        applyAutobuildIconsStaggered(pendingThumbs, pendingLoaders, [aliveFlag = aliveFlag_]() { return *aliveFlag; });
 
         root->registerAction(
             "Cancel", brls::BUTTON_B,
@@ -199,17 +188,15 @@ public:
 
 private:
     std::function<void(AutobuildImportTarget)> onPicked_;
-    // Flips false in the destructor so a still-pending staggered icon-apply
-    // batch (see applyAutobuildIconsStaggered) stops instead of touching
-    // Image views that no longer exist if the user picks a card or cancels
-    // before every icon has loaded.
+    // Tells thumbnails still loading that this screen has closed.
     std::shared_ptr<bool> aliveFlag_ = std::make_shared<bool>(true);
 };
 
 }  // namespace
 
 void pushAutobuildSlotPicker(std::function<void(AutobuildImportTarget)> onPicked) {
-    brls::Application::pushActivity(new AutobuildSlotPickerActivity(std::move(onPicked)), brls::TransitionAnimation::FADE);
+    brls::Application::pushActivity(new AutobuildSlotPickerActivity(std::move(onPicked)),
+                                    brls::TransitionAnimation::FADE);
 }
 
 }  // namespace totk::ui

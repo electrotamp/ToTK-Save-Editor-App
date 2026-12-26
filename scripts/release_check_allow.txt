@@ -1,0 +1,4 @@
+# path<TAB>text on the line<TAB>why it is fine to publish
+resources/data/cacert.pem		public root certificates, no private key
+(nro)	/home/davem/projects/devkitpro/	build folder of the devkitPro libraries, not ours
+(nro)	ftp@example.com	placeholder inside libcurl

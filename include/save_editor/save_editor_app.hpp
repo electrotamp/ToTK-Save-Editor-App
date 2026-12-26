@@ -5,25 +5,15 @@
 #include <string>
 #include <vector>
 
-namespace totk {
-struct SaveSlotInfo;
-}
+#include "save/save_editor.hpp"
 
 namespace totk::save_editor {
 
 class GlowPanel;
 
-// Master-detail picker: a compact scrollable list of save slots on the
-// right, and a larger preview panel on the left showing the focused slot's
-// thumbnail, location, date, and hearts/stamina/playtime/completion stats.
-// The latter aren't in caption.sav — they're read from each slot's own
-// progress.sav via a throwaway SaveEditor, independent of AppState's
-// currently-opened save. That read (full parse + hash-table index +
-// hundreds of completion-flag lookups for koroks/shrines/lightroots) is too
-// slow to redo on every focus change, so it's precomputed for every slot
-// once, spread one-per-frame right after the picker opens (see
-// computeSlotDetail/deferPrecomputeDetails) — updateDetailPanel then just
-// formats already-computed numbers instead of re-parsing anything.
+// Start screen: the save slots on the right, details of the focused one on the left. The details
+// need the whole save to be read, so they are collected once per slot, one slot per frame, instead
+// of on every focus change.
 class PickerActivity : public brls::Activity {
 public:
     brls::View* createContentView() override;
@@ -54,7 +44,10 @@ private:
     };
 
     brls::Box* slotList_ = nullptr;
-    bool slotsPopulated_ = false;
+    brls::Box* sourceRow_ = nullptr;  // whose saves these are
+    brls::Label* sourceLabel_ = nullptr;
+    uint32_t listGeneration_ = 0;       // changes on every list rebuild
+    unsigned shownSourceRevision_ = 0;  // the source the list was built for
     std::vector<PendingThumbnail> pendingThumbnails_;
     std::vector<totk::SaveSlotInfo> slots_;
     std::vector<brls::View*> slotRows_;
@@ -62,7 +55,7 @@ private:
 
     GlowPanel* detailPanel_ = nullptr;
     brls::Image* detailThumb_ = nullptr;
-    brls::Label* detailNameLabel_ = nullptr;  // location name — the slot's primary heading
+    brls::Label* detailNameLabel_ = nullptr;
     brls::Label* detailDateLabel_ = nullptr;
     brls::Label* detailAutosaveLabel_ = nullptr;
     brls::Label* detailPlaytimeLabel_ = nullptr;
@@ -78,12 +71,12 @@ private:
     bool focusSubscribed_ = false;
 
     void populateSlots();
-    brls::View* firstSlotRow();
-    brls::Box* makeSlotRow(const totk::SaveSlotInfo& slot, size_t index);
-    void deferLoadThumbnails(size_t index);
+    brls::Box* makeSlotRow(const totk::SaveSlotInfo& slot);
+    void deferLoadThumbnails(size_t index, uint32_t generation);
     void updateDetailPanel(size_t index);
+    void clearDetailPanel();
     void computeSlotDetail(size_t index);
-    void deferPrecomputeDetails(size_t index);
+    void deferPrecomputeDetails(size_t index, uint32_t generation);
 };
 
 }  // namespace totk::save_editor

@@ -8,9 +8,8 @@ namespace totk::save_editor {
 namespace {
 
 const std::vector<std::string>& tabOrder() {
-    static const std::vector<std::string> order = {"stats",     "shields", "weapons",   "bows",  "armors",
-                                                    "materials", "food",    "devices",   "key",   "horses",
-                                                    "autobuild", "credits"};
+    static const std::vector<std::string> order = {"stats", "shields", "weapons", "bows",   "armors",    "materials",
+                                                   "food",  "devices", "key",     "horses", "autobuild", "credits"};
     return order;
 }
 
@@ -41,8 +40,6 @@ void tabNeighbors(const std::string& tabId, std::string& prevId, std::string& ne
     if (it == order.end()) return;
     const size_t index = static_cast<size_t>(it - order.begin());
     const size_t count = order.size();
-    // Wraps at both ends so L/R cycle through every tab endlessly instead of
-    // stopping dead at Stats/About.
     prevId = order[(index + count - 1) % count];
     nextId = order[(index + 1) % count];
 }

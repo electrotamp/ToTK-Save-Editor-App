@@ -4,7 +4,6 @@
 #include <vector>
 
 #include "save/save_editor.hpp"
-#include "ui/icon_grid_metrics.hpp"
 
 namespace totk {
 
@@ -16,29 +15,34 @@ public:
     const SaveEditor& editor() const { return editor_; }
 
     std::string saveRoot() const { return saveRoot_; }
-    void setSaveRoot(const std::string& path) { saveRoot_ = path; }
 
-    bool hasLoadedSave() const { return editor_.isLoaded(); }
     std::string currentSavePath() const { return currentSavePath_; }
     void setCurrentSavePath(const std::string& path) { currentSavePath_ = path; }
 
-    int gridZoomPercent() const { return gridZoomPercent_; }
-    void setGridZoomPercent(int percent) { gridZoomPercent_ = ui::clampIconGridZoom(percent); }
-    bool adjustGridZoom(int direction);
-    ui::IconGridMetrics iconGridMetrics() const { return ui::iconGridMetricsForZoom(gridZoomPercent_); }
-
     void preloadSaveSlots();
-    bool hasPreloadedSaveSlots() const { return saveSlotsPreloaded_; }
+
+    // Point the save list at another place and close the open save. `label` is the name shown for
+    // it.
+    void openSaveFolder(const std::string& root, const std::string& label);
+    void openSaveFile(const std::string& progressPath);
+
+    const std::string& saveSourceLabel() const { return saveSourceLabel_; }
+    // Changes whenever the source does, so the picker knows to rebuild.
+    unsigned saveSourceRevision() const { return saveSourceRevision_; }
+
+    // The game's thumbnail cache only matches its own first save file.
+    bool consoleThumbnailsApply() const;
     const std::vector<SaveSlotInfo>& preloadedSaveSlots() const { return preloadedSlots_; }
 
 private:
     AppState() = default;
+    void closeCurrentSave();
     SaveEditor editor_;
-    std::string saveRoot_ = SaveEditor::defaultSaveRoot();
+    std::string saveRoot_;
     std::string currentSavePath_;
-    int gridZoomPercent_ = ui::kIconGridZoomDefault;
+    std::string saveSourceLabel_;
+    unsigned saveSourceRevision_ = 0;
     std::vector<SaveSlotInfo> preloadedSlots_;
-    bool saveSlotsPreloaded_ = false;
 };
 
 }  // namespace totk

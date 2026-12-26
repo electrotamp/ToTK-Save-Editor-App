@@ -8,7 +8,6 @@
 #include "save/armor_upgrades.hpp"
 #include "save/item_enums.hpp"
 #include "save/murmur_hash.hpp"
-#include "util/icon_texture_cache.hpp"
 #include "util/resource_loader.hpp"
 
 namespace totk {
@@ -42,9 +41,8 @@ std::string stripDecayedSuffix(const std::string& id) {
 }
 
 constexpr const char* kElixirEffectNames[] = {
-    "AllSpeed",      "AttackUp",        "DefenseUp",       "ExStaminaMaxUp", "LifeMaxUp",
-    "LightEmission", "NotSlippy",       "QuietnessUp",     "ResistBurn",     "ResistCold",
-    "ResistElectric", "ResistHot",      "StaminaRecover",
+    "AllSpeed",    "AttackUp",   "DefenseUp",  "ExStaminaMaxUp", "LifeMaxUp", "LightEmission",  "NotSlippy",
+    "QuietnessUp", "ResistBurn", "ResistCold", "ResistElectric", "ResistHot", "StaminaRecover",
 };
 
 bool sharesFoodMaterialIconFolders(const std::string& id) {
@@ -168,15 +166,19 @@ const std::vector<ItemEntry>& ItemDatabase::pickerItemsForCategory(const std::st
 
 namespace {
 
-// Ids that sit in the weapons/shields/materials arrays purely as save-data
-// bookkeeping (boss combat props, quest/cutscene objects, house-blueprint
-// unlocks, internal actor references) — never selectable as a fuse material
-// in the actual game, unlike everything else in those categories which is.
+// Internal ids that share a prefix with real items but can't be fused in the game.
 bool isNonFusableJunkId(const std::string& id) {
     static const std::set<std::string> exact = {
-        "Weapon_DungeonBossZonau", "Weapon_Goron_Knuckle", "Weapon_RaumiGolem_Left", "Weapon_RaumiGolem_Right",
-        "Weapon_DungeonBossZonau_Front", "Weapon_RaumiGolem_Back",
-        "AssassinRockBall", "OctObj_Stone_TBox", "Obj_Cushion", "Animal_Insect_NA",
+        "Weapon_DungeonBossZonau",
+        "Weapon_Goron_Knuckle",
+        "Weapon_RaumiGolem_Left",
+        "Weapon_RaumiGolem_Right",
+        "Weapon_DungeonBossZonau_Front",
+        "Weapon_RaumiGolem_Back",
+        "AssassinRockBall",
+        "OctObj_Stone_TBox",
+        "Obj_Cushion",
+        "Animal_Insect_NA",
     };
     if (exact.count(id)) return true;
     if (id.rfind("Npc_Assassin_", 0) == 0) return true;
@@ -215,9 +217,8 @@ const std::vector<ItemEntry>& ItemDatabase::fusibleItems() const {
         }
     }
 
-    for (const auto& [id, entry] : unique) {
-        (void)id;
-        fusibleItemsCache_.push_back(entry);
+    for (const auto& item : unique) {
+        fusibleItemsCache_.push_back(item.second);
     }
 
     if (fusibleItemsCache_.size() > 1) {
@@ -290,12 +291,6 @@ std::vector<std::string> ItemDatabase::iconPathCandidatesForId(const std::string
     return paths;
 }
 
-std::string ItemDatabase::iconPath(const std::string& category, const std::string& id, uint32_t dyeColor,
-                                   uint32_t effect) const {
-    const auto candidates = iconPathCandidates(category, id, dyeColor, effect);
-    return candidates.empty() ? std::string{} : candidates.front();
-}
-
 std::vector<std::string> ItemDatabase::iconPathCandidates(const std::string& category, const std::string& id,
                                                           uint32_t dyeColor, uint32_t effect) const {
     std::vector<std::string> paths;
@@ -347,16 +342,6 @@ std::vector<std::string> ItemDatabase::iconPathCandidates(const std::string& cat
     }
 
     return paths;
-}
-
-bool ItemDatabase::hasPickerIcon(const std::string& category, const std::string& id) const {
-    if (id.empty()) return true;
-    for (const auto& path : iconPathCandidates(category, id)) {
-        if (IconTextureCache::instance().hasAsset(path)) {
-            return true;
-        }
-    }
-    return false;
 }
 
 }  // namespace totk

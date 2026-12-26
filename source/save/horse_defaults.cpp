@@ -256,8 +256,7 @@ std::unordered_set<uint64_t> collectUsedUids(const std::vector<HorseItem>& horse
     if (!vars) return used;
 
     try {
-        const auto registry =
-            vars->readUInt64Array(vars->resolveArrayPointer("Horse_UsedAmiiboUidHash"));
+        const auto registry = vars->readUInt64Array(vars->resolveArrayPointer("Horse_UsedAmiiboUidHash"));
         for (uint64_t uid : registry) {
             if (uid != 0) {
                 used.insert(uid);
@@ -283,10 +282,7 @@ uint64_t generateUniqueUid(const std::vector<HorseItem>& horses, VariableStore* 
 
 }  // namespace
 
-HorseItem createForId(const std::string& id, const std::vector<HorseItem>& owned, VariableStore* vars) {
-    (void)owned;
-    (void)vars;
-
+HorseItem createForId(const std::string& id) {
     HorseItem item;
     item.id = id;
     applyCleanCreateDefaults(item);

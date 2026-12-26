@@ -8,7 +8,6 @@
 namespace totk {
 
 std::string loadResourceText(const std::string& relativePath) {
-#if defined(__SWITCH__)
     const std::string path = "romfs:/" + relativePath;
     FILE* file = std::fopen(path.c_str(), "rb");
     if (!file) return {};
@@ -24,14 +23,6 @@ std::string loadResourceText(const std::string& relativePath) {
     std::fclose(file);
     content.resize(read);
     return content;
-#else
-    const std::string diskPath = "resources/" + relativePath;
-    std::ifstream file(diskPath, std::ios::binary);
-    if (!file) return {};
-    std::ostringstream buffer;
-    buffer << file.rdbuf();
-    return buffer.str();
-#endif
 }
 
 }  // namespace totk

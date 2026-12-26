@@ -8,10 +8,7 @@
 
 namespace totk::ui {
 
-// SD-card ".cai" blueprint browser — same directory-browse shape as
-// ThemeImportActivity, filtered to ".cai" instead of ".json". Selecting a
-// file parses it, then hands off to pushAutobuildSlotPicker() to choose the
-// target Favorites slot before actually writing into the save.
+// SD card browser for ".cai" blueprints.
 class AutobuildImportActivity : public brls::Activity {
 public:
     explicit AutobuildImportActivity(std::string startDirectory);
@@ -29,7 +26,6 @@ private:
     brls::Label* pathLabel_ = nullptr;
 };
 
-// Pushes the SD import browser rooted at the SD card root.
 void pushAutobuildImportActivity();
 
 }  // namespace totk::ui

@@ -39,8 +39,8 @@ NVGcolor parseColorJson(const nlohmann::json& value, NVGcolor fallback) {
             unsigned r = 0, g = 0, b = 0, a = 255;
             if (text.size() >= 7) std::sscanf(text.c_str() + 1, "%2x%2x%2x", &r, &g, &b);
             if (text.size() >= 9) std::sscanf(text.c_str() + 1, "%2x%2x%2x%2x", &r, &g, &b, &a);
-            return nvgRGBA(static_cast<unsigned char>(r), static_cast<unsigned char>(g),
-                           static_cast<unsigned char>(b), static_cast<unsigned char>(a));
+            return nvgRGBA(static_cast<unsigned char>(r), static_cast<unsigned char>(g), static_cast<unsigned char>(b),
+                           static_cast<unsigned char>(a));
         }
     }
     if (value.is_array()) {
@@ -48,18 +48,15 @@ NVGcolor parseColorJson(const nlohmann::json& value, NVGcolor fallback) {
         const int g = value.size() > 1 ? value[1].get<int>() : 255;
         const int b = value.size() > 2 ? value[2].get<int>() : 255;
         const int a = value.size() > 3 ? value[3].get<int>() : 255;
-        return nvgRGBA(static_cast<unsigned char>(std::clamp(r, 0, 255)),
-                       static_cast<unsigned char>(std::clamp(g, 0, 255)),
-                       static_cast<unsigned char>(std::clamp(b, 0, 255)),
-                       static_cast<unsigned char>(std::clamp(a, 0, 255)));
+        return nvgRGBA(
+            static_cast<unsigned char>(std::clamp(r, 0, 255)), static_cast<unsigned char>(std::clamp(g, 0, 255)),
+            static_cast<unsigned char>(std::clamp(b, 0, 255)), static_cast<unsigned char>(std::clamp(a, 0, 255)));
     }
     return fallback;
 }
 
 void buildUiColors(NVGcolor accent, NVGcolor focus, std::unordered_map<std::string, NVGcolor>& colors) {
-    // Keep the complete Borealis focus treatment tied to the theme editor's
-    // focus color.  Mixing the second outline color and cursor tint from the
-    // accent made the selected focus color appear to have little or no effect.
+    // All parts of the focus outline follow the theme's focus color.
     const NVGcolor highlight2 = lightenColor(focus, 0.42f);
     const NVGcolor buttonPrimary = mixColor(accent, nvgRGB(0, 0, 0), 0.12f);
 
@@ -79,8 +76,7 @@ void buildUiColors(NVGcolor accent, NVGcolor focus, std::unordered_map<std::stri
     colors["brls/cursor/tint"] = focus;
 }
 
-NVGcolor readUiColor(const nlohmann::json& ui, const char* primaryKey, const char* colorsKey,
-                     NVGcolor fallback) {
+NVGcolor readUiColor(const nlohmann::json& ui, const char* primaryKey, const char* colorsKey, NVGcolor fallback) {
     if (ui.contains(primaryKey)) {
         return parseColorJson(ui[primaryKey], fallback);
     }
@@ -143,10 +139,10 @@ bool EditorTheme::loadFromText(const std::string& jsonText, const std::string& s
         const auto root = nlohmann::json::parse(jsonText);
         return parseDocument(root, sourceLabel);
     } catch (const std::exception& ex) {
-        TOTK_LOG("editor theme: parse failed — %s", ex.what());
+        TOTK_LOG("editor theme: parse failed: %s", ex.what());
         return false;
     } catch (...) {
-        TOTK_LOG("editor theme: parse failed — unknown error");
+        TOTK_LOG("editor theme: parse failed: unknown error");
         return false;
     }
 }
@@ -218,15 +214,11 @@ void EditorTheme::refreshViews() {
 }
 
 void EditorTheme::persistActiveCopy(const std::string& jsonText) {
-#if defined(__SWITCH__)
     if (ensureParentDirectory(kActiveThemePath)) {
         if (!writeFileText(kActiveThemePath, jsonText)) {
             TOTK_LOG("editor theme: failed to persist active theme");
         }
     }
-#else
-    (void)jsonText;
-#endif
 }
 
 }  // namespace totk::ui

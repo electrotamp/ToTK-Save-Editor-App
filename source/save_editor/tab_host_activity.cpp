@@ -19,10 +19,8 @@
 #include "ui/update_prompt.hpp"
 #include "ui/zonai_wisp_overlay.hpp"
 #include "net/update_client.hpp"
-#include "util/debug_stage.hpp"
 #include "util/icon_atlas.hpp"
 #include "util/image_loader.hpp"
-#include "util/perf_trace.hpp"
 #include "util/totk_log.hpp"
 
 #include <borealis/core/application.hpp>
@@ -38,8 +36,18 @@ namespace totk::save_editor {
 
 namespace {
 
-// Same locked-zoom tile geometry as ItemPickerActivity — see the old
-// EquipmentActivity/PouchActivity's matching comment (git history).
+bool saveCurrentSave() {
+    auto& state = AppState::instance();
+    const bool saved = state.editor().saveProgress(state.currentSavePath());
+    brls::Application::notify(saved ? "Save written successfully" : "Failed to save");
+    TOTK_LOG("editor: save %s path=%s", saved ? "ok" : "failed", state.currentSavePath().c_str());
+    return saved;
+}
+
+void leaveEditor() {
+    brls::Application::popActivity(brls::TransitionAnimation::NONE);
+}
+
 constexpr int kGridColumns = 9;
 constexpr float kTileIconPx = 114.0f;
 constexpr float kTileWidth = 123.0f;
@@ -116,8 +124,7 @@ std::string pouchDisplaySingular(const std::string& category) {
     return category;
 }
 
-// Plural noun used for the "No X" empty-state message — differs from
-// tabDisplayName() for "key" ("Key Items" the tab title vs "key items" here).
+// Plural noun for the "No X" message; "key" differs from its tab title.
 std::string pouchEmptyPlural(const std::string& category) {
     if (category == "key") return "key items";
     return category;
@@ -133,7 +140,9 @@ struct BatteryOption {
     std::string label;
 };
 
-totk::PlayerStats& editorStats() { return AppState::instance().editor().stats(); }
+totk::PlayerStats& editorStats() {
+    return AppState::instance().editor().stats();
+}
 
 const std::vector<HeartOption>& heartOptions() {
     static const std::vector<HeartOption> options = [] {
@@ -221,7 +230,6 @@ void addCell(brls::Box* parent, brls::View* cell) {
 TabHostActivity::TabHostActivity(std::string initialTabId) : initialTabId_(std::move(initialTabId)) {}
 
 brls::View* TabHostActivity::createContentView() {
-    TOTK_PERF_SCOPE("tabhost.createContentView");
     root_ = new brls::Box();
     root_->setAxis(brls::Axis::COLUMN);
     root_->setWidthPercentage(100);
@@ -238,21 +246,11 @@ brls::View* TabHostActivity::createContentView() {
     root_->addView(contentRoot_);
 
     auto* frame = new brls::AppletFrame(root_);
-    // Attached to the AppletFrame itself, not root_ — root_ is only
-    // AppletFrame's "content" slot, confined between the header and footer
-    // bars, so a wallpaper/wisp sized to root_ stopped short of the true
-    // screen edges. Neither the header Box nor the footer BottomBar paints
-    // its own opaque background (see their draw() overrides — just a border
-    // line and text), so attaching here, behind everything at index 0, lets
-    // the wallpaper and wisps show through the full window including behind
-    // both bars. Attached exactly once — unlike the old per-tab Activities,
-    // this survives every tab switch untouched; only contentRoot_ above gets
-    // cleared and rebuilt per switch.
+    // Attached to the frame rather than root_, which only fills the space between the header and
+    // footer, so the background covers the whole screen. Tab switches leave it alone.
     totk::ui::attachEditorBackground(frame);
 
-    // See the header comment on tabTitleLabel_. 28px/header_height=88 match
-    // the frame's own title style (style.cpp) so this reads identically to
-    // the label it replaces, just centered instead of left-aligned.
+    // Same size and height as the frame's own title, but centered.
     tabTitleLabel_ = new brls::Label();
     tabTitleLabel_->setFontSize(28.0f);
     tabTitleLabel_->setHorizontalAlign(brls::HorizontalAlign::CENTER);
@@ -268,25 +266,18 @@ brls::View* TabHostActivity::createContentView() {
 }
 
 void TabHostActivity::onContentAvailable() {
-    // Build synchronously, not deferred: pushActivity() calls
-    // giveFocus(getDefaultFocus()) right after this returns, so the first
-    // tile/cell needs to already exist (see the old EquipmentActivity's
-    // matching comment, git history).
+    // Built now because pushActivity() asks for the default focus as soon as this returns.
     switchToTab(initialTabId_);
 }
 
 void TabHostActivity::onResume() {
-    // Fires when ItemPickerActivity/EquipmentEditActivity/PouchEditActivity
-    // pop back to this activity — rebuild the current tab in place to pick
-    // up whatever changed (added/removed/edited item, or edited stats).
+    // Runs when an edit or picker screen closes; rebuild the tab to show what changed.
     switchToTab(currentTabId_);
 }
 
 void TabHostActivity::willDisappear(bool resetState) {
-    // Unsubscribe before any teardown starts, not in the destructor: destroying
-    // a focused tile can trigger a focus reassignment that re-fires this same
-    // global event mid-teardown, invoking a still-subscribed callback on a
-    // half-destroyed object.
+    // Unsubscribe before teardown: destroying a focused tile moves the focus, which would call back
+    // into a half-destroyed object.
     if (focusSubscribed_) {
         brls::Application::getGlobalFocusChangeEvent()->unsubscribe(focusSubscription_);
         focusSubscribed_ = false;
@@ -295,7 +286,6 @@ void TabHostActivity::willDisappear(bool resetState) {
 }
 
 TabHostActivity::~TabHostActivity() {
-    TOTK_STAGE("editor.tabhost.destroy.begin tab=%s tiles=%zu", currentTabId_.c_str(), tiles_.size());
     if (focusSubscribed_) {
         brls::Application::getGlobalFocusChangeEvent()->unsubscribe(focusSubscription_);
         focusSubscribed_ = false;
@@ -308,12 +298,7 @@ void openTabHost(const std::string& initialTabId) {
 }
 
 void TabHostActivity::switchToTab(const std::string& tabId) {
-    TOTK_PERF_SCOPE("tabhost.switchToTab.total");
-    TOTK_STAGE("editor.tabhost.switch tab=%s", tabId.c_str());
-
-    // See the header comment on buildGeneration_ — invalidates any
-    // still-pending deferred focus-set callback from a prior, now-superseded
-    // switch before we touch anything.
+    // Cancels focus callbacks still queued for the previous tab.
     ++buildGeneration_;
 
     if (currentTabId_ == "stats" && tabId != currentTabId_) {
@@ -368,18 +353,8 @@ void TabHostActivity::setNeighborActions(const std::string& tabId) {
     std::string prevId, nextId;
     tabNeighbors(tabId, prevId, nextId);
 
-    // Deferred, not called synchronously: Borealis's Application::handleAction
-    // runs a live `for (auto& action : hintParent->getActions())` over this
-    // same frame's actions vector while invoking whichever listener matched
-    // the pressed button (application.cpp). switchToTab() ends up back in
-    // wireFrameChrome()/setNeighborActions(), which calls
-    // frame->unregisterAction() on this very vector — erasing an element out
-    // from under an iterator that's still walking it is undefined behavior,
-    // and reliably crashed under fast repeated L/R presses. The old per-tab
-    // Activities never hit this: each switch destroyed the whole frame (a
-    // fresh object, fresh vector) rather than mutating the one currently
-    // being iterated. Routing through brls::sync moves the mutation to the
-    // next frame, cleanly outside handleAction's call stack.
+    // Wait a frame: Borealis is still looping over this frame's actions when it calls these
+    // listeners, and switching tabs changes that list.
     if (!prevId.empty()) {
         prevActionId_ = frame->registerAction(tabDisplayName(prevId), brls::BUTTON_LB, [this, prevId](brls::View*) {
             brls::sync([this, prevId]() { switchToTab(prevId); });
@@ -400,29 +375,32 @@ void TabHostActivity::wireFrameChrome(const std::string& tabId) {
     auto* frame = dynamic_cast<brls::AppletFrame*>(this->getContentView());
     if (!frame) return;
 
-    // Frame's own title left empty — see tabTitleLabel_'s header comment;
-    // that centered label is what actually shows the tab name.
+    // tabTitleLabel_ shows the name instead.
     frame->setTitle("");
     if (tabTitleLabel_) tabTitleLabel_->setText(tabDisplayName(tabId));
 
     frame->registerAction("Back", brls::BUTTON_B, [](brls::View*) {
-        TOTK_STAGE("editor.tabhost.back.pressed");
-        brls::Application::popActivity(brls::TransitionAnimation::NONE);
-        TOTK_STAGE("editor.tabhost.back.popActivity.returned");
-        brls::sync([]() { TOTK_STAGE("editor.picker.post_pop.next_frame_reached"); });
+        if (!AppState::instance().editor().hasUnsavedChanges()) {
+            leaveEditor();
+            return true;
+        }
+
+        auto* dialog = new brls::Dialog("You have changes that haven't been saved.");
+        dialog->addButton("Save", []() {
+            if (saveCurrentSave()) leaveEditor();  // stay put if it failed, so nothing is lost
+        });
+        dialog->addButton("Discard", []() {
+            TOTK_LOG("editor: changes discarded");
+            leaveEditor();
+        });
+        dialog->addButton("Keep Editing", []() {});
+        dialog->open();
         return true;
     });
 
     frame->registerAction("Save", brls::BUTTON_Y, [](brls::View*) {
         TOTK_LOG("editor: save requested (Y)");
-        auto& state = AppState::instance();
-        if (state.editor().saveProgress(state.currentSavePath())) {
-            brls::Application::notify("Save written successfully");
-            TOTK_LOG("editor: save ok path=%s", state.currentSavePath().c_str());
-        } else {
-            brls::Application::notify("Failed to save");
-            TOTK_LOG("editor: save failed path=%s", state.currentSavePath().c_str());
-        }
+        saveCurrentSave();
         return true;
     });
 
@@ -452,15 +430,11 @@ void TabHostActivity::wireFrameChrome(const std::string& tabId) {
     setNeighborActions(tabId);
 }
 
-// ---------------------------------------------------------------------------
-// Equipment grid (weapons/shields/bows)
+// Weapons, shields and bows
 
 void TabHostActivity::buildEquipmentGrid(const std::string& category) {
-    TOTK_PERF_SCOPE("tabhost.buildEquipmentGrid.total");
-    // These belong to the outgoing tab's view tree. Bows intentionally do
-    // not create a Fuse panel, so leaving either pointer intact would make
-    // updateEquipmentHeader() dereference a destroyed weapon/shield view
-    // immediately after clearViews().
+    // These belonged to the previous tab's views, and bows don't create a fuse panel to replace
+    // them.
     headerFuseIcon_ = nullptr;
     headerFuseLabel_ = nullptr;
     contentRoot_->clearViews();
@@ -523,7 +497,7 @@ void TabHostActivity::buildEquipmentGrid(const std::string& category) {
 
     headerRow->addView(headerText);
 
-    // Bows use arrow attachments, not the weapon/shield Fuse save field.
+    // Bows have no fused material.
     if (category != "bows") {
         auto* fuseColumn = new brls::Box();
         fuseColumn->setAxis(brls::Axis::COLUMN);
@@ -573,9 +547,6 @@ void TabHostActivity::buildEquipmentGrid(const std::string& category) {
     if (weapons.empty()) {
         headerName_->setText("No " + category);
         headerSubtitle_->setText("Select the + tile to add one");
-        // Bows have no Fuse panel (they use arrow attachments), so this
-        // label is intentionally absent on the Bow tab.  Empty bow pouches
-        // previously dereferenced that null pointer while building the tab.
         if (headerFuseLabel_) headerFuseLabel_->setText("-");
     }
 
@@ -659,7 +630,7 @@ void TabHostActivity::buildEquipmentGrid(const std::string& category) {
 
                 tile->registerAction("Select", brls::BUTTON_A, [this](brls::View*) {
                     brls::Application::pushActivity(new PouchEditActivity("arrows", 0),
-                                                     brls::TransitionAnimation::NONE);
+                                                    brls::TransitionAnimation::NONE);
                     return true;
                 });
             } else {
@@ -759,7 +730,7 @@ void TabHostActivity::buildEquipmentGrid(const std::string& category) {
         const size_t itemIndex = bowIndex;
         tile->registerAction("Select", brls::BUTTON_A, [this, category, itemIndex](brls::View*) {
             brls::Application::pushActivity(new EquipmentEditActivity(category, itemIndex),
-                                             brls::TransitionAnimation::NONE);
+                                            brls::TransitionAnimation::NONE);
             return true;
         });
         tile->addGestureRecognizer(new brls::TapGestureRecognizer(tile));
@@ -777,18 +748,12 @@ void TabHostActivity::buildEquipmentGrid(const std::string& category) {
 
     TOTK_LOG("editor: grid built tiles=%zu", tiles_.size());
 
-    // Immediate: unlike the old per-tab Activities (where pushActivity()'s
-    // own giveFocus(getDefaultFocus()) covered the gap between this build and
-    // the next real frame), switchToTab() is called directly with nothing
-    // else claiming focus — deferring this by a frame left it dangling near
-    // the AppletFrame's title for a frame ("ghost focus").
+    // Set the focus right away on a tab switch, or it rests on the removed view for a frame.
     if (!tiles_.empty()) {
         brls::Application::giveFocus(tiles_.front());
     }
-    // Deferred + generation-guarded: kept as a same-frame-safe fixup for the
-    // very first open (which — unlike later switches — DOES run inside
-    // pushActivity()'s synchronous chain, so Borealis's own default-focus
-    // call can still override the line above; this runs strictly after it).
+    // Repeated a frame later because Borealis sets its own default focus when the editor first
+    // opens.
     const uint32_t generation = buildGeneration_;
     brls::sync([this, generation]() {
         if (generation != buildGeneration_) return;
@@ -866,15 +831,12 @@ void TabHostActivity::openEquipmentAddPicker(const std::string& category) {
             category, "Add " + categoryDisplaySingular(category),
             [this, category](const std::string& id) {
                 if (id.empty()) return;
-                // Runs synchronously, before the picker pops (see
-                // ItemPickerActivity::selectItem) — safe here since this is a
-                // normal main-thread input callback, not the async task loop.
                 auto& editor = AppState::instance().editor();
                 const bool added = editor.addEquipmentItem(category, id);
                 TOTK_LOG("editor: add %s id=%s added=%d", category.c_str(), id.c_str(), added ? 1 : 0);
                 if (!added) {
                     brls::Application::notify("Could not add " + categoryDisplaySingularLower(category) +
-                                               " (pouch may be full)");
+                                              " (pouch may be full)");
                     return;
                 }
                 buildEquipmentGrid(category);
@@ -882,8 +844,7 @@ void TabHostActivity::openEquipmentAddPicker(const std::string& category) {
         brls::TransitionAnimation::NONE);
 }
 
-// ---------------------------------------------------------------------------
-// Pouch grid (armors/materials/food/devices/key/horses)
+// Armors, materials, food, devices, key items and horses
 
 size_t TabHostActivity::pouchItemCount(const std::string& category) const {
     auto& editor = AppState::instance().editor();
@@ -908,7 +869,6 @@ bool TabHostActivity::pouchAddItem(const std::string& category, const std::strin
 }
 
 void TabHostActivity::buildPouchGrid(const std::string& category) {
-    TOTK_PERF_SCOPE("tabhost.buildPouchGrid.total");
     contentRoot_->clearViews();
     tiles_.clear();
 
@@ -1076,7 +1036,7 @@ void TabHostActivity::buildPouchGrid(const std::string& category) {
         const size_t itemIndex = i;
         tile->registerAction("Select", brls::BUTTON_A, [this, category, itemIndex](brls::View*) {
             brls::Application::pushActivity(new PouchEditActivity(category, itemIndex),
-                                             brls::TransitionAnimation::NONE);
+                                            brls::TransitionAnimation::NONE);
             return true;
         });
         tile->addGestureRecognizer(new brls::TapGestureRecognizer(tile));
@@ -1092,12 +1052,8 @@ void TabHostActivity::buildPouchGrid(const std::string& category) {
     updatePouchHeader(0);
     ensureGridFocusSubscription();
 
-    // See buildEquipmentGrid's matching comment: immediate call closes the
-    // ghost-focus gap on ordinary switches, the generation-guarded deferred
-    // one is a same-frame-safe fixup for the very first open only. (Not a
-    // captured-by-value tile snapshot — a snapshot taken here would still be
-    // reachable, and dereferenced, by a stale deferred callback after a
-    // later switch had already deleted those exact views.)
+    // Focus now and again next frame, as in buildEquipmentGrid(). Read tiles_ when the callback
+    // runs, since a copy could point to deleted views.
     if (!tiles_.empty()) {
         brls::Application::giveFocus(tiles_.front());
     }
@@ -1134,7 +1090,7 @@ void TabHostActivity::openPouchAddPicker(const std::string& category) {
                 TOTK_LOG("editor: add %s id=%s added=%d", category.c_str(), id.c_str(), added ? 1 : 0);
                 if (!added) {
                     brls::Application::notify("Could not add " + pouchDisplaySingular(category) +
-                                               " (pouch may be full)");
+                                              " (pouch may be full)");
                     return;
                 }
                 buildPouchGrid(category);
@@ -1145,10 +1101,6 @@ void TabHostActivity::openPouchAddPicker(const std::string& category) {
 void TabHostActivity::ensureGridFocusSubscription() {
     if (focusSubscribed_) return;
     focusSubscribed_ = true;
-    // One subscription for the activity's whole lifetime — its callback reads
-    // currentTabId_ live rather than capturing a category, so it stays
-    // correct across every future tab switch without needing to be torn down
-    // and re-subscribed each time.
     focusSubscription_ = brls::Application::getGlobalFocusChangeEvent()->subscribe([this](brls::View* view) {
         for (size_t i = 0; i < tiles_.size(); ++i) {
             if (tiles_[i] == view) {
@@ -1163,11 +1115,9 @@ void TabHostActivity::ensureGridFocusSubscription() {
     });
 }
 
-// ---------------------------------------------------------------------------
-// Stats form
+// Stats
 
 void TabHostActivity::buildStatsForm() {
-    TOTK_PERF_SCOPE("tabhost.buildStatsForm.total");
     contentRoot_->clearViews();
 
     auto* scroll = new brls::ScrollingFrame();
@@ -1201,16 +1151,16 @@ void TabHostActivity::buildStatsForm() {
     addCell(content, rupeesCell_);
 
     heartsCell_ = new brls::SelectorCell();
-    heartsCell_->init(
-        "Hearts", heartLabels(), 0,
-        [](int selected) { editorStats().maxHearts = heartOptions()[static_cast<size_t>(selected)].quarters; });
+    heartsCell_->init("Hearts", heartLabels(), 0, [](int selected) {
+        editorStats().maxHearts = heartOptions()[static_cast<size_t>(selected)].quarters;
+    });
     heartsCell_->setWidthPercentage(100);
     heartsCell_->addGestureRecognizer(new brls::TapGestureRecognizer(heartsCell_));
     content->addView(heartsCell_);
 
     staminaCell_ = new brls::SelectorCell();
     staminaCell_->init("Stamina", staminaLabels(), 0,
-                        [](int selected) { editorStats().maxStamina = staminaOptionValue(selected); });
+                       [](int selected) { editorStats().maxStamina = staminaOptionValue(selected); });
     staminaCell_->setWidthPercentage(100);
     staminaCell_->addGestureRecognizer(new brls::TapGestureRecognizer(staminaCell_));
     content->addView(staminaCell_);
@@ -1292,7 +1242,6 @@ void TabHostActivity::buildStatsForm() {
 
     refreshStatsFromSave();
 
-    // See buildEquipmentGrid's matching comment.
     if (rupeesCell_) {
         brls::Application::giveFocus(rupeesCell_);
     }
@@ -1332,7 +1281,8 @@ void TabHostActivity::applyStatsToSave() {
     if (heartsCell_) stats.maxHearts = heartOptions()[static_cast<size_t>(heartsCell_->getSelection())].quarters;
     if (staminaCell_) stats.maxStamina = staminaOptionValue(staminaCell_->getSelection());
     if (batteryCell_) {
-        stats.maxBattery = static_cast<float>(batteryOptions()[static_cast<size_t>(batteryCell_->getSelection())].value);
+        stats.maxBattery =
+            static_cast<float>(batteryOptions()[static_cast<size_t>(batteryCell_->getSelection())].value);
     }
     if (ponyCell_) stats.ponyPoints = totk::GameLimits::clampPonyPoints(ponyCell_->getValue());
     if (pouchWeaponsCell_) stats.pouchWeapons = totk::GameLimits::clampPouchWeapons(pouchWeaponsCell_->getValue());
@@ -1343,11 +1293,9 @@ void TabHostActivity::applyStatsToSave() {
     if (posZCell_) stats.savePos.z = static_cast<float>(posZCell_->getValue());
 }
 
-// ---------------------------------------------------------------------------
-// Autobuild tab
+// Autobuild
 
 void TabHostActivity::buildAutobuildTab() {
-    TOTK_PERF_SCOPE("tabhost.buildAutobuildTab.total");
     contentRoot_->clearViews();
 
     auto* scroll = new brls::ScrollingFrame();
@@ -1397,18 +1345,8 @@ void TabHostActivity::buildAutobuildTab() {
     const auto favoriteSlots = editor.autobuilderFavoriteSlots();
     const auto& allSlots = editor.autobuilderSlots();
 
-    // Batch-read every Cache-archive thumbnail we might need as a fallback,
-    // in one mounted Cache-storage session instead of a separate
-    // mount/unmount per row — see SwitchSaveMount::readAutobuildDraftIcons.
-    // Favorites imported from HyruleWorks get a locally-saved icon instead
-    // (see autobuild_icon_store.hpp) since the console's own render cache is
-    // often stale or simply absent for the current Favorites (confirmed
-    // 2026-08-19).
-    //
-    // The cache reader accepts slotValue (Index) and resolves it against the
-    // newest lifetime Draft filename. iconKeys/iconDraftPositions stay
-    // parallel so the decoded result can still be attached to its physical
-    // save-array record.
+    // Read all the game's cached thumbnails in one go, so its cache is mounted only once. iconKeys
+    // and iconDraftPositions stay parallel, to match each result to its record in the save.
     std::vector<size_t> iconKeys;
     std::vector<size_t> iconDraftPositions;
     for (const auto& slot : favoriteSlots) {
@@ -1425,27 +1363,22 @@ void TabHostActivity::buildAutobuildTab() {
     }
 
     std::vector<std::vector<uint8_t>> iconBytesLocal;
-    totk::SwitchSaveMount::readAutobuildDraftIcons(iconKeys, iconBytesLocal);
+    if (AppState::instance().consoleThumbnailsApply()) {
+        totk::SwitchSaveMount::readAutobuildDraftIcons(iconKeys, iconBytesLocal);
+    } else {
+        iconBytesLocal.assign(iconKeys.size(), {});
+    }
     std::unordered_map<size_t, size_t> positionToIconIndexLocal;
     for (size_t i = 0; i < iconDraftPositions.size(); ++i) positionToIconIndexLocal[iconDraftPositions[i]] = i;
 
-    // Shared (not per-closure-copied) and outliving this function's stack
-    // frame — the loaders built below run later, staggered across future
-    // frames via applyAutobuildIconsStaggered, well after buildAutobuildTab()
-    // has already returned. Capturing these by reference (the natural thing
-    // to do for same-frame use, like the rest of this function) would leave
-    // every deferred loader holding a dangling reference to a destroyed
-    // local; a shared_ptr keeps exactly one live copy for every closure to
-    // share instead of dangling refs or N wasteful per-closure copies.
+    // Shared because the loaders below run over later frames, after this function has returned.
     auto iconBytes = std::make_shared<std::vector<std::vector<uint8_t>>>(std::move(iconBytesLocal));
-    auto positionToIconIndex = std::make_shared<std::unordered_map<size_t, size_t>>(std::move(positionToIconIndexLocal));
+    auto positionToIconIndex =
+        std::make_shared<std::unordered_map<size_t, size_t>>(std::move(positionToIconIndexLocal));
 
-    // Sourced the same way for every card, Favorites and History alike: our
-    // own SD-side icon (blueprint-content-keyed, always right when we know it —
-    // see autobuild_icon_store.hpp) first, falling back to whatever the
-    // console's own render cache happens to have.
-    auto loadIconFor = [iconBytes, positionToIconIndex](size_t draftPosition,
-                                                        const std::vector<uint8_t>& blueprint) {
+    // Prefer our own copy, which is stored by blueprint content and so always matches. The game's
+    // cache can be out of date.
+    auto loadIconFor = [iconBytes, positionToIconIndex](size_t draftPosition, const std::vector<uint8_t>& blueprint) {
         return [iconBytes, positionToIconIndex, draftPosition, blueprint](brls::Image* thumb) {
             const auto savedIcon = totk::ui::loadAutobuildIcon(blueprint);
             if (!savedIcon.empty() && totk::loadJpegFromMem(thumb, savedIcon)) return true;
@@ -1462,13 +1395,10 @@ void TabHostActivity::buildAutobuildTab() {
 
     auto* favoritesHeader = new brls::Header();
     favoritesHeader->setTitle("Favorites (" + std::to_string(occupiedFavorites) + "/" +
-                               std::to_string(totk::SaveEditor::kMaxAutobuildFavorites) + ")");
+                              std::to_string(totk::SaveEditor::kMaxAutobuildFavorites) + ")");
     content->addView(favoritesHeader);
 
-    // Icons are populated after the grid exists, staggered across frames
-    // (see applyAutobuildIconsStaggered) rather than decoded synchronously
-    // while building the cards — doing all of them in one frame was
-    // confirmed to risk a hard crash on real hardware (2026-08-19).
+    // Decoding every image in one frame can crash the app, so they load one at a time.
     std::vector<brls::Image*> pendingThumbs;
     std::vector<std::function<bool(brls::Image*)>> pendingLoaders;
 
@@ -1484,10 +1414,10 @@ void TabHostActivity::buildAutobuildTab() {
     totk::ui::buildAutobuildCardGrid(content, kAutobuildGridColumns, favoriteCards, &favoriteThumbs);
     for (size_t i = 0; i < favoriteSlots.size(); ++i) {
         pendingThumbs.push_back(favoriteThumbs[i]);
-        pendingLoaders.push_back(favoriteSlots[i].occupied
-                                     ? loadIconFor(favoriteSlots[i].draftPosition,
-                                                   allSlots[favoriteSlots[i].draftPosition].blueprint)
-                                                             : std::function<bool(brls::Image*)>{});
+        pendingLoaders.push_back(
+            favoriteSlots[i].occupied
+                ? loadIconFor(favoriteSlots[i].draftPosition, allSlots[favoriteSlots[i].draftPosition].blueprint)
+                : std::function<bool(brls::Image*)>{});
     }
 
     auto* historyHeader = new brls::Header();
@@ -1514,7 +1444,7 @@ void TabHostActivity::buildAutobuildTab() {
         emptyLabel->setFontSize(15);
         emptyLabel->setTextColor(nvgRGB(140, 140, 140));
         emptyLabel->setMarginLeft(16);
-        emptyLabel->setText("None right now — every draft slot is currently favorited.");
+        emptyLabel->setText("None right now. Every build is a Favorite.");
         content->addView(emptyLabel);
     } else {
         std::vector<brls::Image*> historyThumbs;
@@ -1526,8 +1456,6 @@ void TabHostActivity::buildAutobuildTab() {
         }
     }
 
-    // Same immediate + deferred/generation-guarded focus fixup as the
-    // equipment/pouch grids above — see buildEquipmentGrid's comment.
     brls::Application::giveFocus(browseRow);
     const uint32_t generation = buildGeneration_;
     brls::sync([this, generation, browseRow]() {
@@ -1536,11 +1464,10 @@ void TabHostActivity::buildAutobuildTab() {
     });
 
     totk::ui::applyAutobuildIconsStaggered(pendingThumbs, pendingLoaders,
-                                            [this, generation]() { return generation == buildGeneration_; });
+                                           [this, generation]() { return generation == buildGeneration_; });
 }
 
-// ---------------------------------------------------------------------------
-// About tab
+// About
 
 namespace {
 
@@ -1582,11 +1509,9 @@ void addCreditsLine(brls::Box* content, const std::string& text, const std::stri
 }  // namespace
 
 void TabHostActivity::buildCreditsTab() {
-    TOTK_PERF_SCOPE("tabhost.buildCreditsTab.total");
     contentRoot_->clearViews();
 
-    // This is a read-only list, so leave the scrolling frame focusable and
-    // use natural scrolling: UP/DOWN then scroll the focused frame directly.
+    // Nothing here can be selected, so let the frame take the focus and scroll freely.
     auto* scroll = new brls::ScrollingFrame();
     scroll->setGrow(1.0f);
     scroll->setScrollingBehavior(brls::ScrollingBehavior::NATURAL);
@@ -1609,23 +1534,16 @@ void TabHostActivity::buildCreditsTab() {
     });
     content->addView(checkUpdateButton);
 
-    // "Don't ask again" on the update prompt only calls setAutoCheckEnabled(false)
-    // — it never touches whether Check for Updates above works, so this toggle is
-    // purely about the launch-time popup, not about updating being possible at all.
+    // Only affects the check at startup; the button above always works.
     auto* autoCheckToggleButton = new brls::Button();
     autoCheckToggleButton->setText(totk::net::autoCheckEnabled() ? "Disable Automatic Update Checks"
-                                                                  : "Enable Automatic Update Checks");
+                                                                 : "Enable Automatic Update Checks");
     autoCheckToggleButton->registerClickAction([this](brls::View*) {
         const bool nowEnabled = !totk::net::autoCheckEnabled();
         totk::net::setAutoCheckEnabled(nowEnabled);
         brls::Application::notify(nowEnabled ? "Will check for updates automatically on launch."
-                                              : "Won't check automatically — Check for Updates above still works.");
-        // Rebuilding synchronously here would destroy this Button (and its
-        // registerClickAction closure still on the call stack) via
-        // contentRoot_->clearViews() inside buildCreditsTab() — same class of
-        // crash as this project's known rapid-tab-switch bug. Defer one frame
-        // via brls::sync instead, same pattern this function already uses for
-        // its own focus restore below.
+                                             : "Off. Check for Updates above still works.");
+        // Rebuild next frame, because it destroys this button while its handler is running.
         const uint32_t generation = buildGeneration_;
         brls::sync([this, generation]() {
             if (generation != buildGeneration_) return;
@@ -1654,8 +1572,7 @@ void TabHostActivity::buildCreditsTab() {
     addCreditsLine(content, "xiyuesaves", "Filterable item dropdown (web editor)");
 
     addCreditsHeader(content, "Location Name Data");
-    addCreditsLine(content, "zeldamods — objmap-totk",
-                   "In-game location display names shown on the save-slot picker");
+    addCreditsLine(content, "zeldamods, objmap-totk", "In-game location display names shown on the save-slot picker");
 
     addCreditsHeader(content, "Community Build Database");
     addCreditsLine(content, "HyruleWorks", "Community blueprint/build catalog powering the Autobuild browser");

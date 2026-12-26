@@ -58,14 +58,11 @@ struct GameLimits {
 
     static void clampAllPouches(std::map<std::string, std::vector<EquipmentItem>>& equipment,
                                 std::map<std::string, std::vector<StackItem>>& stackItems,
-                                std::vector<ArmorItem>& armors,
-                                std::vector<HorseItem>& horses);
+                                std::vector<ArmorItem>& armors, std::vector<HorseItem>& horses);
 
     static int32_t equipmentMaximumDurability(const EquipmentItem& item);
     static int32_t maximumStackQuantity(const std::string& itemId);
     static bool isValidArmorDye(uint32_t dyeColor);
-    static bool isValidStaminaValue(uint32_t value);
-    static std::string staminaWheelLabel(uint32_t value);
 };
 
 }  // namespace totk

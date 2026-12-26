@@ -9,9 +9,7 @@
 
 namespace totk::ui {
 
-// Paginated HyruleWorks catalog browser: one page (30 cards, per the site's
-// own listing) at a time, with search. Selecting a card pushes
-// AutobuildDetailActivity for that build's id.
+// HyruleWorks browser: the newest builds first, and any build by its number.
 class AutobuildCatalogActivity : public brls::Activity {
 public:
     AutobuildCatalogActivity();
@@ -19,18 +17,23 @@ public:
     brls::View* createContentView() override;
 
 private:
-    void loadPage(int page);
+    void refresh();              // forget every page and start again
+    void loadPage(size_t page);  // 0 = newest
     void renderBuilds();
     void loadThumbnails(int generation);
-    void openSearch();
+    void openByNumber();
 
-    int page_ = 1;
-    std::string searchQuery_;
-    std::vector<totk::net::HyruleWorksBuildSummary> builds_;
+    // Pages already fetched, so going back doesn't ask the site again.
+    std::vector<std::vector<totk::net::HyruleWorksBuildSummary>> pages_;
+    size_t page_ = 0;
+    int nextBelow_ = 0;  // the next page starts below this build number
+    bool loading_ = false;
+
+    std::vector<totk::net::HyruleWorksBuildSummary> builds_;  // the page on screen
     int loadGeneration_ = 0;
-    bool hasNextPage_ = false;
 
     brls::Box* root_ = nullptr;
+    brls::Box* numberRow_ = nullptr;
     brls::Label* statusLabel_ = nullptr;
     brls::ScrollingFrame* listFrame_ = nullptr;
     brls::Box* listBox_ = nullptr;

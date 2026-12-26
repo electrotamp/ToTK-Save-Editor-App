@@ -5,12 +5,8 @@
 
 namespace totk {
 
-// Looks up the real in-game display name for an internal TotK location id
-// (e.g. "Cave_CentralHyrule_0018" -> "Royal Hidden Passage",
-// "MapArea_CentralHyrule" -> "Hyrule Field"). Table sourced from the game's
-// own StaticMsg/LocationMarker + StaticMsg/Dungeon message archives (via
-// objmap-totk.zeldamods.org's extracted game_files), not derivable from save
-// data alone. Returns an empty string when the id isn't in the table.
+// Maps internal location ids to the names the game shows, such as "Cave_CentralHyrule_0018" to
+// "Royal Hidden Passage". Returns an empty string for unknown ids.
 class LocationNames {
 public:
     static LocationNames& instance();

@@ -1,6 +1,9 @@
 #include "save/marc_file.hpp"
 
+#include <algorithm>
+#include <cstring>
 #include <fstream>
+#include <stdexcept>
 
 MarcFile::MarcFile(size_t size) : data_(size, 0) {}
 
@@ -18,21 +21,33 @@ bool MarcFile::saveToFile(const std::string& path) const {
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     if (!file) return false;
     file.write(reinterpret_cast<const char*>(data_.data()), static_cast<std::streamsize>(data_.size()));
-    return file.good();
+    // Close before checking: a full SD card can fail only once buffered data
+    // is flushed, which would otherwise be reported as a successful save.
+    file.close();
+    return !file.fail();
 }
 
 uint8_t MarcFile::readU8(size_t offset) const {
     return data_.at(offset);
 }
 
+// Saves and the console are both little-endian, so whole values can be copied.
+void MarcFile::checkRange(size_t offset, size_t length) const {
+    if (offset > data_.size() || length > data_.size() - offset) throw std::out_of_range("MarcFile");
+}
+
 uint16_t MarcFile::readU16(size_t offset) const {
-    return static_cast<uint16_t>(data_.at(offset) | (data_.at(offset + 1) << 8));
+    checkRange(offset, sizeof(uint16_t));
+    uint16_t value;
+    std::memcpy(&value, data_.data() + offset, sizeof(value));
+    return value;
 }
 
 uint32_t MarcFile::readU32(size_t offset) const {
-    return static_cast<uint32_t>(
-        data_.at(offset) | (data_.at(offset + 1) << 8) | (data_.at(offset + 2) << 16) |
-        (data_.at(offset + 3) << 24));
+    checkRange(offset, sizeof(uint32_t));
+    uint32_t value;
+    std::memcpy(&value, data_.data() + offset, sizeof(value));
+    return value;
 }
 
 int32_t MarcFile::readS32(size_t offset) const {
@@ -47,6 +62,7 @@ float MarcFile::readF32(size_t offset) const {
 }
 
 std::vector<uint8_t> MarcFile::readBytes(size_t offset, size_t length) const {
+    checkRange(offset, length);
     return std::vector<uint8_t>(data_.begin() + offset, data_.begin() + offset + length);
 }
 
@@ -66,8 +82,10 @@ std::string MarcFile::readWString16(size_t offset, size_t maxChars) const {
     for (size_t i = 0; i < maxChars; ++i) {
         const uint16_t code = readU16(offset + i * 2);
         if (code == 0) break;
-        if (code < 0x80) value.push_back(static_cast<char>(code));
-        else value.push_back('?');
+        if (code < 0x80)
+            value.push_back(static_cast<char>(code));
+        else
+            value.push_back('?');
     }
     return value;
 }
@@ -76,16 +94,9 @@ void MarcFile::writeU8(size_t offset, uint8_t value) {
     data_.at(offset) = value;
 }
 
-void MarcFile::writeU16(size_t offset, uint16_t value) {
-    data_.at(offset) = static_cast<uint8_t>(value & 0xFF);
-    data_.at(offset + 1) = static_cast<uint8_t>((value >> 8) & 0xFF);
-}
-
 void MarcFile::writeU32(size_t offset, uint32_t value) {
-    data_.at(offset) = static_cast<uint8_t>(value & 0xFF);
-    data_.at(offset + 1) = static_cast<uint8_t>((value >> 8) & 0xFF);
-    data_.at(offset + 2) = static_cast<uint8_t>((value >> 16) & 0xFF);
-    data_.at(offset + 3) = static_cast<uint8_t>((value >> 24) & 0xFF);
+    checkRange(offset, sizeof(value));
+    std::memcpy(data_.data() + offset, &value, sizeof(value));
 }
 
 void MarcFile::writeS32(size_t offset, int32_t value) {
@@ -99,7 +110,8 @@ void MarcFile::writeF32(size_t offset, float value) {
 }
 
 void MarcFile::writeBytes(size_t offset, const std::vector<uint8_t>& bytes) {
-    for (size_t i = 0; i < bytes.size(); ++i) data_.at(offset + i) = bytes[i];
+    checkRange(offset, bytes.size());
+    std::copy(bytes.begin(), bytes.end(), data_.begin() + static_cast<std::ptrdiff_t>(offset));
 }
 
 void MarcFile::writeString(size_t offset, const std::string& value, size_t maxLength) {

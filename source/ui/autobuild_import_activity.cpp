@@ -133,20 +133,15 @@ void AutobuildImportActivity::importFile(const std::string& fullPath) {
     pushAutobuildSlotPicker([blueprint](totk::ui::AutobuildImportTarget target) {
         auto& editor = AppState::instance().editor();
         std::string error;
-        size_t draftPosition = 0;
-        const bool ok = target.isFavorite
-            ? editor.importAutobuilderFavorite(target.favoriteIndex, *blueprint, error, &draftPosition)
-            : editor.importAutobuilderHistory(target.historyDraftPosition, *blueprint, error, &draftPosition);
-        if (ok) {
-            editor.saveAutobuilder();
-            (void)draftPosition;
-        }
+        const bool ok = target.isFavorite ? editor.importAutobuilderFavorite(target.favoriteIndex, *blueprint, error)
+                                          : editor.importAutobuilderHistory(*blueprint, error);
+        if (ok) editor.saveAutobuilder();
 
         brls::Application::popActivity(brls::TransitionAnimation::FADE, [ok, error, target]() {
             std::string message;
             if (ok) {
                 message = target.isFavorite ? "Imported to Favorite " + std::to_string(target.favoriteIndex + 1)
-                                             : "Imported to History";
+                                            : "Imported to History";
             } else {
                 message = error;
             }

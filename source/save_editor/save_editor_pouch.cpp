@@ -112,8 +112,6 @@ brls::View* PouchEditActivity::createContentView() {
 
     auto* frame = new brls::AppletFrame(root);
     totk::ui::setCenteredHeaderTitle(frame, info.name.empty() ? "Edit Item" : info.name);
-    // Attached to the frame itself, not root — see TabHostActivity's
-    // matching comment (tab_host_activity.cpp) for why.
     totk::ui::attachEditorBackground(frame);
 
     refreshHeader();
@@ -143,7 +141,7 @@ void PouchEditActivity::confirmDelete() {
     auto* dialog = new brls::Dialog(prompt);
     dialog->addButton("Cancel", []() {});
     dialog->addButton("Delete", [category, index]() {
-        // Mutate before popping — same reasoning as EquipmentEditActivity::confirmDelete.
+        // Before closing, since the grid behind rebuilds as this page closes.
         auto& editor = AppState::instance().editor();
         bool removed = false;
         if (category == "armors") {

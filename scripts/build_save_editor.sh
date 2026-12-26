@@ -1,42 +1,42 @@
 #!/usr/bin/env bash
-# Ground-up editor: save picker -> load -> weapons grid (atlas). Does not use fork UI code.
+# Builds build-switch/totk_save_editor.nro. Arguments go to CMake, for example
+# -DTOTK_NXLINK_DEBUG=ON.
 set -euo pipefail
 
-# Set DEVKITPRO to your own devkitPro installation before building when it is
-# not already provided by the devkitPro MSYS environment.
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
-export PATH="$DEVKITPRO/msys2/usr/bin:$DEVKITPRO/devkitA64/bin:$DEVKITPRO/tools/bin:$PATH"
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# On Windows, devkitPro's tools lose every environment variable when another
+# MSYS2 shell, such as Git Bash, starts them. Continue in devkitPro's own shell.
+tools="$DEVKITPRO/msys2/usr/bin"
+if [[ -x "$tools/bash.exe" && -z "${IN_DEVKITPRO_SHELL:-}" ]]; then
+  exec "$tools/env.exe" IN_DEVKITPRO_SHELL=1 DEVKITPRO="$DEVKITPRO" TOTK_BUILD_JOBS="${TOTK_BUILD_JOBS:-4}" \
+    ${SOURCE_DATE_EPOCH:+SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"} \
+    "$tools/bash.exe" "$PROJECT_DIR/scripts/build_save_editor.sh" "$@"
+fi
+export PATH="$tools:$DEVKITPRO/tools/bin:$DEVKITPRO/devkitA64/bin:$PATH"
+BUILD_DIR="$PROJECT_DIR/build-switch"
 
-export TOTK_SAVE_EDITOR=1
-export TOTK_ICON_ATLAS=1
-# Standard editor builds are release builds. Set either value to 1 manually
-# only while investigating an issue on hardware.
-export TOTK_NXLINK_DEBUG=0
-export TOTK_DEBUG_NO_SLOT_THUMBS=0
-unset TOTK_BUILD_ID
-export TOTK_BUILD_OPT=-O2
-export TOTK_ATLAS_PREFIX=weapons/
-# Default to the combined all-categories atlas (armors, arrows, bows, devices,
-# food, horses, key, materials, shields, weapons -> single atlas_0.png). This
-# matches every editor build produced through 2026-08-11 (~36.5MB NRO); set
-# TOTK_ATLAS_ALL=0 to fall back to the smaller weapons-only atlas instead.
-export TOTK_ATLAS_ALL="${TOTK_ATLAS_ALL:-1}"
-export TOTK_BUILD_ID="${TOTK_BUILD_ID:-editor-$(date +%Y%m%d-%H%M%S)}"
+fail() { echo "$*" >&2; exit 1; }
+[[ "$PROJECT_DIR" != *" "* ]] || fail "The project must be in a folder without spaces in its path."
+[[ -f "$DEVKITPRO/cmake/Switch.cmake" ]] || fail "devkitPro was not found at $DEVKITPRO; set DEVKITPRO."
+grep -q atlasSrcX "$PROJECT_DIR/lib/borealis/library/include/borealis/views/image.hpp" 2>/dev/null ||
+  fail "Borealis is missing or unpatched; see Building in README.md."
 
-echo "=== TotK Save Editor (scratch shell + weapons atlas) ==="
-echo "  build_id: ${TOTK_BUILD_ID}"
-echo ""
+mkdir -p "$BUILD_DIR/tmp"
+export TMP="$BUILD_DIR/tmp" TEMP="$BUILD_DIR/tmp" TMPDIR="$BUILD_DIR/tmp"
 
-# "$BASH" (bash's own path to itself, fixed at this shell's startup), not a
-# bare `bash` lookup: this script prepends $DEVKITPRO/msys2/usr/bin to PATH
-# above, which shadows the currently-running bash with devkitPro's own
-# bundled MSYS2 bash.exe. Invoking a nested script through that DIFFERENT
-# MSYS2 runtime silently corrupted exported env vars crossing the boundary
-# (confirmed 2026-08-17: TOTK_SAVE_EDITOR=1 exported here, read back as
-# unset/0 inside build_wisp_incremental.sh) and, further downstream, broke
-# TMP-directory resolution for compiler subprocesses. "$BASH" keeps every
-# nested invocation in
-# the same runtime that started this script, regardless of later PATH edits.
-"$BASH" "$SCRIPT_DIR/build_wisp_incremental.sh"
+cmake -S "$PROJECT_DIR" -B "$BUILD_DIR" -G "Unix Makefiles" \
+  -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" \
+  -DPLATFORM_SWITCH=ON -DCMAKE_BUILD_TYPE=Release "$@"
+cmake --build "$BUILD_DIR" --target totk_save_editor.nro -j "${TOTK_BUILD_JOBS:-4}"
+
+# Keeps the code and result of recent builds, so a good one can be found again.
+backups="$PROJECT_DIR/releases/build-backups"
+snapshot="$backups/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$snapshot"
+cp -r "$PROJECT_DIR/source" "$PROJECT_DIR/include" "$PROJECT_DIR/CMakeLists.txt" "$BUILD_DIR/totk_save_editor.nro" "$snapshot/"
+find "$backups" -mindepth 1 -maxdepth 1 -type d -name '20*-*' | sort | head -n -30 |
+  while read -r old; do rm -rf "$old"; done
+
+echo "Built $BUILD_DIR/totk_save_editor.nro"

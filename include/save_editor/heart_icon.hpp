@@ -4,10 +4,7 @@
 
 namespace totk::save_editor {
 
-// A heart drawn from two circles (the top lobes) plus a triangle (the point)
-// — the classic simple heart recipe, not traced from any reference art.
-// Simple enough geometrically to be worth doing in code instead of sourcing
-// icon assets; an ornate/stylized heart would not be.
+// A heart made of two circles and a triangle.
 class HeartIcon : public brls::View {
 public:
     HeartIcon();

@@ -168,10 +168,10 @@ bool ZonaiWispSettings::loadFromRomfs() {
         const auto raw = totk::loadResourceText("data/zonai_wisps.json");
         return loadWispsDocument(nlohmann::json::parse(raw));
     } catch (const std::exception& ex) {
-        TOTK_LOG("zonai wisps: load failed — %s", ex.what());
+        TOTK_LOG("zonai wisps: load failed: %s", ex.what());
         return false;
     } catch (...) {
-        TOTK_LOG("zonai wisps: load failed — unknown error");
+        TOTK_LOG("zonai wisps: load failed: unknown error");
         return false;
     }
 }
@@ -182,7 +182,7 @@ bool ZonaiWispSettings::loadWispsDocument(const nlohmann::json& data) {
     loaded_ = false;
 
     if (!data.contains("profiles") || !data["profiles"].is_array() || data["profiles"].empty()) {
-        TOTK_LOG("zonai wisps: invalid JSON — missing profiles[]");
+        TOTK_LOG("zonai wisps: invalid JSON, missing profiles[]");
         return false;
     }
 

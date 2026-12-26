@@ -34,8 +34,9 @@ BoundedNumericCell* ItemEditorUi::addBoundedField(brls::Box* content, const std:
                                                   std::function<void(long)> onChange, const std::string& hint,
                                                   bool allowNegative) {
     auto* cell = new BoundedNumericCell();
-    cell->init(title, value, minValue, maxValue, std::move(clampFn),
-               [onChange = std::move(onChange)](long v) { onChange(v); }, hint, allowNegative);
+    cell->init(
+        title, value, minValue, maxValue, std::move(clampFn), [onChange = std::move(onChange)](long v) { onChange(v); },
+        hint, allowNegative);
     content->addView(cell);
     return cell;
 }
@@ -49,25 +50,25 @@ brls::DetailCell* ItemEditorUi::addEquipmentEditor(brls::Box* content, Equipment
     };
 
     const int32_t maxDurability = totk::GameLimits::equipmentMaximumDurability(item);
-    addBoundedField(content, "Durability", item.durability, 1, maxDurability, clampAndStore,
-                    [&item](long value) { item.durability = static_cast<int32_t>(value); totk::GameLimits::clampEquipmentItem(item); });
+    addBoundedField(content, "Durability", item.durability, 1, maxDurability, clampAndStore, [&item](long value) {
+        item.durability = static_cast<int32_t>(value);
+        totk::GameLimits::clampEquipmentItem(item);
+    });
 
     if (withModifier) {
-        const std::vector<ItemEnumOption>& options = item.category == "bows"   ? ItemEnums::bowModifiers()
+        const std::vector<ItemEnumOption>& options = item.category == "bows"      ? ItemEnums::bowModifiers()
                                                      : item.category == "shields" ? ItemEnums::shieldModifiers()
                                                                                   : ItemEnums::weaponModifiers();
         auto* modifierCell = new brls::SelectorCell();
-        modifierCell->init(
-            "Modifier", ItemEnums::labelsFor(options), ItemEnums::indexForValue(options, item.modifier),
-            [&item, &options](int selected) {
-                item.modifier = options[static_cast<size_t>(selected)].value;
-                if (item.modifier == murmurHash3("None")) {
-                    item.modifierValue = 0;
-                }
-                totk::GameLimits::clampEquipmentItem(item);
-            });
-        // brls::SelectorCell registers its click action for gamepad A only —
-        // touch needs an explicit tap gesture (see BoundedNumericCell's ctor).
+        modifierCell->init("Modifier", ItemEnums::labelsFor(options), ItemEnums::indexForValue(options, item.modifier),
+                           [&item, &options](int selected) {
+                               item.modifier = options[static_cast<size_t>(selected)].value;
+                               if (item.modifier == murmurHash3("None")) {
+                                   item.modifierValue = 0;
+                               }
+                               totk::GameLimits::clampEquipmentItem(item);
+                           });
+        // Borealis cells only react to the A button unless a tap is added.
         modifierCell->addGestureRecognizer(new brls::TapGestureRecognizer(modifierCell));
         content->addView(modifierCell);
 
@@ -89,7 +90,8 @@ brls::DetailCell* ItemEditorUi::addEquipmentEditor(brls::Box* content, Equipment
     if (withFuse) {
         auto* fuseCell = new brls::DetailCell();
         fuseCell->setText("Fused Item");
-        const std::string fuseName = item.fuseId.empty() ? std::string() : ItemDatabase::instance().nameForId(item.fuseId);
+        const std::string fuseName =
+            item.fuseId.empty() ? std::string() : ItemDatabase::instance().nameForId(item.fuseId);
         fuseCell->setDetailText(fuseName.empty() ? "Choose material" : fuseName);
         if (onFusePick) {
             fuseCell->registerClickAction([onFusePick](brls::View*) {
@@ -128,16 +130,15 @@ void ItemEditorUi::addFoodEditor(brls::Box* content, StackItem& item) {
     addSectionHeader(content, "Effect");
     const std::vector<ItemEnumOption>& effects = ItemEnums::foodEffects();
     auto* effectCell = new brls::SelectorCell();
-    effectCell->init(
-        "Effect Type", ItemEnums::labelsFor(effects), ItemEnums::indexForValue(effects, item.effect),
-        [&item, &effects](int selected) {
-            item.effect = effects[static_cast<size_t>(selected)].value;
-            if (item.effect == murmurHash3("None")) {
-                item.effectLevel = 0;
-                item.effectDuration = 0;
-            }
-            totk::GameLimits::clampStackItem(item);
-        });
+    effectCell->init("Effect Type", ItemEnums::labelsFor(effects), ItemEnums::indexForValue(effects, item.effect),
+                     [&item, &effects](int selected) {
+                         item.effect = effects[static_cast<size_t>(selected)].value;
+                         if (item.effect == murmurHash3("None")) {
+                             item.effectLevel = 0;
+                             item.effectDuration = 0;
+                         }
+                         totk::GameLimits::clampStackItem(item);
+                     });
     effectCell->addGestureRecognizer(new brls::TapGestureRecognizer(effectCell));
     content->addView(effectCell);
 
@@ -206,13 +207,12 @@ void ItemEditorUi::addArmorEditor(brls::Box* content, ArmorItem& item, std::func
 
     const std::vector<ItemEnumOption>& dyes = ItemEnums::armorDyes();
     auto* dyeCell = new brls::SelectorCell();
-    dyeCell->init(
-        "Dye Color", ItemEnums::labelsFor(dyes), ItemEnums::indexForValue(dyes, item.dyeColor),
-        [&item, &dyes, notify](int selected) {
-            item.dyeColor = dyes[static_cast<size_t>(selected)].value;
-            totk::GameLimits::clampArmorItem(item);
-            notify();
-        });
+    dyeCell->init("Dye Color", ItemEnums::labelsFor(dyes), ItemEnums::indexForValue(dyes, item.dyeColor),
+                  [&item, &dyes, notify](int selected) {
+                      item.dyeColor = dyes[static_cast<size_t>(selected)].value;
+                      totk::GameLimits::clampArmorItem(item);
+                      notify();
+                  });
 
     const auto updateDyeUi = [dyeCell, notDyeableLabel, &item]() {
         const bool dyeable = ArmorUpgrades::isDyeable(item.id);
@@ -225,18 +225,17 @@ void ItemEditorUi::addArmorEditor(brls::Box* content, ArmorItem& item, std::func
     if (maxLevel > 0) {
         const std::vector<std::string> levelLabels = ArmorUpgrades::levelLabelsFor(item.id);
         auto* levelCell = new brls::SelectorCell();
-        levelCell->init(
-            "Upgrade Level", levelLabels, std::min(currentLevel, maxLevel),
-            [&item, maxLevel, notify, updateDyeUi](int selected) {
-                const int level = std::max(0, std::min(selected, maxLevel));
-                item.id = ArmorUpgrades::idForLevel(item.id, level);
-                if (!ArmorUpgrades::isDyeable(item.id)) {
-                    item.dyeColor = murmurHash3("None");
-                }
-                totk::GameLimits::clampArmorItem(item);
-                updateDyeUi();
-                notify();
-            });
+        levelCell->init("Upgrade Level", levelLabels, std::min(currentLevel, maxLevel),
+                        [&item, maxLevel, notify, updateDyeUi](int selected) {
+                            const int level = std::max(0, std::min(selected, maxLevel));
+                            item.id = ArmorUpgrades::idForLevel(item.id, level);
+                            if (!ArmorUpgrades::isDyeable(item.id)) {
+                                item.dyeColor = murmurHash3("None");
+                            }
+                            totk::GameLimits::clampArmorItem(item);
+                            updateDyeUi();
+                            notify();
+                        });
         levelCell->addGestureRecognizer(new brls::TapGestureRecognizer(levelCell));
         content->addView(levelCell);
     } else {
@@ -300,47 +299,44 @@ void ItemEditorUi::addHorseEditor(brls::Box* content, HorseItem& item, std::func
 
     const auto& speedOptions = HorseEnums::statSpeeds();
     auto* speedCell = new brls::SelectorCell();
-    speedCell->init(
-        "Speed", HorseEnums::labelsFor(speedOptions), HorseEnums::indexForValue(speedOptions, item.speed),
-        [&item, &speedOptions, notify](int selected) {
-            item.speed = speedOptions[static_cast<size_t>(selected)].value;
-            notify();
-        });
+    speedCell->init("Speed", HorseEnums::labelsFor(speedOptions), HorseEnums::indexForValue(speedOptions, item.speed),
+                    [&item, &speedOptions, notify](int selected) {
+                        item.speed = speedOptions[static_cast<size_t>(selected)].value;
+                        notify();
+                    });
     speedCell->addGestureRecognizer(new brls::TapGestureRecognizer(speedCell));
     content->addView(speedCell);
 
     const auto& staminaOptions = HorseEnums::statStamina();
     auto* staminaCell = new brls::SelectorCell();
-    staminaCell->init(
-        "Stamina", HorseEnums::labelsFor(staminaOptions), HorseEnums::indexForValue(staminaOptions, item.stamina),
-        [&item, &staminaOptions, notify](int selected) {
-            item.stamina = staminaOptions[static_cast<size_t>(selected)].value;
-            notify();
-        });
+    staminaCell->init("Stamina", HorseEnums::labelsFor(staminaOptions),
+                      HorseEnums::indexForValue(staminaOptions, item.stamina),
+                      [&item, &staminaOptions, notify](int selected) {
+                          item.stamina = staminaOptions[static_cast<size_t>(selected)].value;
+                          notify();
+                      });
     staminaCell->addGestureRecognizer(new brls::TapGestureRecognizer(staminaCell));
     content->addView(staminaCell);
 
     const auto& pullOptions = HorseEnums::statPull();
     auto* pullCell = new brls::SelectorCell();
-    pullCell->init(
-        "Pull", HorseEnums::labelsFor(pullOptions), HorseEnums::indexForValue(pullOptions, item.pull),
-        [&item, &pullOptions, notify](int selected) {
-            item.pull = pullOptions[static_cast<size_t>(selected)].value;
-            notify();
-        });
+    pullCell->init("Pull", HorseEnums::labelsFor(pullOptions), HorseEnums::indexForValue(pullOptions, item.pull),
+                   [&item, &pullOptions, notify](int selected) {
+                       item.pull = pullOptions[static_cast<size_t>(selected)].value;
+                       notify();
+                   });
     pullCell->addGestureRecognizer(new brls::TapGestureRecognizer(pullCell));
     content->addView(pullCell);
 
     addSectionHeader(content, "Breed");
     const auto& typeOptions = HorseEnums::horseTypes();
     auto* typeCell = new brls::SelectorCell();
-    typeCell->init(
-        "Horse Type", HorseEnums::labelsFor(typeOptions),
-        HorseEnums::indexForValue(typeOptions, static_cast<int32_t>(item.horseType)),
-        [&item, &typeOptions, notify](int selected) {
-            item.horseType = static_cast<uint32_t>(typeOptions[static_cast<size_t>(selected)].value);
-            notify();
-        });
+    typeCell->init("Horse Type", HorseEnums::labelsFor(typeOptions),
+                   HorseEnums::indexForValue(typeOptions, static_cast<int32_t>(item.horseType)),
+                   [&item, &typeOptions, notify](int selected) {
+                       item.horseType = static_cast<uint32_t>(typeOptions[static_cast<size_t>(selected)].value);
+                       notify();
+                   });
     typeCell->addGestureRecognizer(new brls::TapGestureRecognizer(typeCell));
     content->addView(typeCell);
 
@@ -359,69 +355,65 @@ void ItemEditorUi::addHorseEditor(brls::Box* content, HorseItem& item, std::func
         "Palette index for normal horses");
 
     auto* footCell = new brls::SelectorCell();
-    footCell->init(
-        "Foot Type", {"Normal", "Heavy"}, static_cast<int>(item.footType > 0 ? 1 : 0),
-        [&item, notify](int selected) {
-            item.footType = static_cast<uint32_t>(selected);
-            notify();
-        });
+    footCell->init("Foot Type", {"Normal", "Heavy"}, static_cast<int>(item.footType > 0 ? 1 : 0),
+                   [&item, notify](int selected) {
+                       item.footType = static_cast<uint32_t>(selected);
+                       notify();
+                   });
     footCell->addGestureRecognizer(new brls::TapGestureRecognizer(footCell));
     content->addView(footCell);
 
     addSectionHeader(content, "Tack");
     const auto& maneOptions = HorseEnums::manes();
     auto* maneCell = new brls::SelectorCell();
-    maneCell->init(
-        "Mane", ItemEnums::labelsFor(maneOptions), ItemEnums::indexForValue(maneOptions, item.mane),
-        [&item, &maneOptions, notify](int selected) {
-            item.mane = maneOptions[static_cast<size_t>(selected)].value;
-            notify();
-        });
+    maneCell->init("Mane", ItemEnums::labelsFor(maneOptions), ItemEnums::indexForValue(maneOptions, item.mane),
+                   [&item, &maneOptions, notify](int selected) {
+                       item.mane = maneOptions[static_cast<size_t>(selected)].value;
+                       notify();
+                   });
     maneCell->addGestureRecognizer(new brls::TapGestureRecognizer(maneCell));
     content->addView(maneCell);
 
     const auto& saddleOptions = HorseEnums::saddles();
     auto* saddleCell = new brls::SelectorCell();
-    saddleCell->init(
-        "Saddle", ItemEnums::labelsFor(saddleOptions), ItemEnums::indexForValue(saddleOptions, item.saddle),
-        [&item, &saddleOptions, notify](int selected) {
-            item.saddle = saddleOptions[static_cast<size_t>(selected)].value;
-            notify();
-        });
+    saddleCell->init("Saddle", ItemEnums::labelsFor(saddleOptions),
+                     ItemEnums::indexForValue(saddleOptions, item.saddle),
+                     [&item, &saddleOptions, notify](int selected) {
+                         item.saddle = saddleOptions[static_cast<size_t>(selected)].value;
+                         notify();
+                     });
     saddleCell->addGestureRecognizer(new brls::TapGestureRecognizer(saddleCell));
     content->addView(saddleCell);
 
     const auto& reinOptions = HorseEnums::reins();
     auto* reinCell = new brls::SelectorCell();
-    reinCell->init(
-        "Reins", ItemEnums::labelsFor(reinOptions), ItemEnums::indexForValue(reinOptions, item.reins),
-        [&item, &reinOptions, notify](int selected) {
-            item.reins = reinOptions[static_cast<size_t>(selected)].value;
-            notify();
-        });
+    reinCell->init("Reins", ItemEnums::labelsFor(reinOptions), ItemEnums::indexForValue(reinOptions, item.reins),
+                   [&item, &reinOptions, notify](int selected) {
+                       item.reins = reinOptions[static_cast<size_t>(selected)].value;
+                       notify();
+                   });
     reinCell->addGestureRecognizer(new brls::TapGestureRecognizer(reinCell));
     content->addView(reinCell);
 
     addSectionHeader(content, "Stable Portrait");
     const auto& patternOptions = HorseEnums::patterns();
     auto* patternCell = new brls::SelectorCell();
-    patternCell->init(
-        "Coat Pattern", ItemEnums::labelsFor(patternOptions), ItemEnums::indexForValue(patternOptions, item.iconPattern),
-        [&item, &patternOptions, notify](int selected) {
-            item.iconPattern = patternOptions[static_cast<size_t>(selected)].value;
-            notify();
-        });
+    patternCell->init("Coat Pattern", ItemEnums::labelsFor(patternOptions),
+                      ItemEnums::indexForValue(patternOptions, item.iconPattern),
+                      [&item, &patternOptions, notify](int selected) {
+                          item.iconPattern = patternOptions[static_cast<size_t>(selected)].value;
+                          notify();
+                      });
     patternCell->addGestureRecognizer(new brls::TapGestureRecognizer(patternCell));
     content->addView(patternCell);
 
     const auto& eyeOptions = HorseEnums::eyeColors();
     auto* eyeCell = new brls::SelectorCell();
-    eyeCell->init(
-        "Eye Color", ItemEnums::labelsFor(eyeOptions), ItemEnums::indexForValue(eyeOptions, item.iconEyeColor),
-        [&item, &eyeOptions, notify](int selected) {
-            item.iconEyeColor = eyeOptions[static_cast<size_t>(selected)].value;
-            notify();
-        });
+    eyeCell->init("Eye Color", ItemEnums::labelsFor(eyeOptions),
+                  ItemEnums::indexForValue(eyeOptions, item.iconEyeColor), [&item, &eyeOptions, notify](int selected) {
+                      item.iconEyeColor = eyeOptions[static_cast<size_t>(selected)].value;
+                      notify();
+                  });
     eyeCell->addGestureRecognizer(new brls::TapGestureRecognizer(eyeCell));
     content->addView(eyeCell);
 
@@ -429,7 +421,8 @@ void ItemEditorUi::addHorseEditor(brls::Box* content, HorseItem& item, std::func
         addBoundedField(
             content, title, static_cast<long>(channel), 0, totk::GameLimits::kHorseIconColorMax,
             [&channel](long value) {
-                channel = static_cast<uint32_t>(std::clamp(value, 0L, static_cast<long>(totk::GameLimits::kHorseIconColorMax)));
+                channel = static_cast<uint32_t>(
+                    std::clamp(value, 0L, static_cast<long>(totk::GameLimits::kHorseIconColorMax)));
                 return static_cast<long>(channel);
             },
             [&channel, &item, notify](long value) {

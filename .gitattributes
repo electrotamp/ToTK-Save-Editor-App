@@ -1,0 +1,3 @@
+scripts/borealis.patch -text
+scripts/*.sh text eol=lf
+scripts/hooks/* text eol=lf

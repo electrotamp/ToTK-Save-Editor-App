@@ -2,14 +2,13 @@
 
 #include <cstdarg>
 #include <cstdio>
-
-#if defined(__SWITCH__)
-#include <switch.h>
-#endif
+#include <string>
 
 extern "C" {
 
-void totk_log_session_start(void) { totk::logSessionStart(); }
+void totk_log_session_start(void) {
+    totk::logSessionStart();
+}
 
 void totk_logf(const char* fmt, ...) {
     char buffer[768];
@@ -26,35 +25,30 @@ namespace totk {
 
 namespace {
 
-void appendToFile(const char* path, const char* line) {
-#if defined(__SWITCH__)
-    FILE* file = std::fopen(path, "a");
-    if (file) {
-        std::fprintf(file, "%s\n", line);
+constexpr const char* kLogPath = "sdmc:/totk-save-editor.log";
+constexpr long kMaxLogSize = 1024 * 1024;
+
+// Also goes to stderr, which nxlink shows on a PC.
+void writeLogLine(const char* text) {
+    std::fprintf(stderr, "[totk] %s\n", text);
+    std::fflush(stderr);
+    if (FILE* file = std::fopen(kLogPath, "a")) {
+        std::fprintf(file, "[totk] %s\n", text);
         std::fclose(file);
     }
-#else
-    (void)path;
-    (void)line;
-#endif
 }
 
-void writeLogLine(const char* prefix, const char* path, const char* line) {
-    char formatted[832];
-    std::snprintf(formatted, sizeof(formatted), "[%s] %s", prefix, line);
-    std::fprintf(stderr, "%s\n", formatted);
-    std::fflush(stderr);
-    appendToFile(path, formatted);
-}
-
-void formatWithTimestamp(char* buffer, size_t size, const char* prefix, const char* body) {
-#if defined(__SWITCH__)
-    const u64 ticks = armGetSystemTick();
-    const u64 ms = armTicksToNs(ticks) / 1000000ULL;
-    std::snprintf(buffer, size, "%s t=%llums %s", prefix, static_cast<unsigned long long>(ms), body);
-#else
-    std::snprintf(buffer, size, "%s %s", prefix, body);
-#endif
+// Keeps one older log beside the current one instead of growing for ever.
+void startNewLogIfLarge() {
+    FILE* file = std::fopen(kLogPath, "rb");
+    if (!file) return;
+    std::fseek(file, 0, SEEK_END);
+    const long size = std::ftell(file);
+    std::fclose(file);
+    if (size < kMaxLogSize) return;
+    const std::string older = std::string(kLogPath) + ".old";
+    std::remove(older.c_str());
+    std::rename(kLogPath, older.c_str());
 }
 
 }  // namespace
@@ -65,35 +59,14 @@ void logMessage(const char* fmt, ...) {
     va_start(args, fmt);
     std::vsnprintf(body, sizeof(body), fmt, args);
     va_end(args);
-    writeLogLine("totk", "sdmc:/totk-save-editor.log", body);
-}
-
-void logAction(const char* fmt, ...) {
-    char body[768];
-    std::va_list args;
-    va_start(args, fmt);
-    std::vsnprintf(body, sizeof(body), fmt, args);
-    va_end(args);
-
-    char stamped[832];
-    formatWithTimestamp(stamped, sizeof(stamped), "action", body);
-    writeLogLine("totk", "sdmc:/totk-save-editor-actions.log", stamped);
+    writeLogLine(body);
 }
 
 void logSessionStart() {
-    char buffer[128];
-    std::snprintf(buffer, sizeof(buffer), "session start build=%s", TOTK_BUILD_ID);
-    writeLogLine("totk", "sdmc:/totk-save-editor.log", "");
-    writeLogLine("totk", "sdmc:/totk-save-editor.log", "====================");
-    writeLogLine("totk", "sdmc:/totk-save-editor.log", buffer);
-    writeLogLine("totk", "sdmc:/totk-save-editor.log", "nxlink: all [totk] lines mirror here (stderr)");
-    writeLogLine("totk", "sdmc:/totk-save-editor.log", "sdmc backup: sdmc:/totk-save-editor.log (optional)");
-    writeLogLine("totk", "sdmc:/totk-save-editor.log", "====================");
-
-    writeLogLine("totk", "sdmc:/totk-save-editor-actions.log", "");
-    writeLogLine("totk", "sdmc:/totk-save-editor-actions.log", "====================");
-    writeLogLine("totk", "sdmc:/totk-save-editor-actions.log", buffer);
-    writeLogLine("totk", "sdmc:/totk-save-editor-actions.log", "====================");
+    startNewLogIfLarge();
+    writeLogLine("");
+    writeLogLine("====================");
+    logMessage("session start build=%s", TOTK_BUILD_ID);
 }
 
 }  // namespace totk

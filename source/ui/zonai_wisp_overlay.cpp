@@ -19,10 +19,7 @@ namespace {
 void enableAButtonTouch(brls::View* view) {
     if (!view) return;
     if (auto* hints = dynamic_cast<brls::Hints*>(view)) {
-        // Borealis deliberately excludes A from footer-hint touch by
-        // default, even though B/L/R are tappable. Editor screens already
-        // make their visible A targets touchable; enable the matching footer
-        // hint too so tapping the on-screen A performs the advertised action.
+        // Borealis leaves A out of the footer's touchable hints by default.
         hints->setAllowAButtonTouch(true);
     }
     if (auto* box = dynamic_cast<brls::Box*>(view)) {
@@ -125,7 +122,8 @@ void ZonaiWispOverlay::buildScreenRibbon(const std::vector<float>& xs, const std
         point.x = x + sampledPath_[static_cast<size_t>(i)].x * scaleX;
         point.y = y + sampledPath_[static_cast<size_t>(i)].y * scaleY;
         point.width = headWidth * (profile.tailWidthMin + (1.0f - profile.tailWidthMin) * taper);
-        point.alpha = baseAlpha * (profile.tailAlphaMin + (1.0f - profile.tailAlphaMin) * std::pow(taper, profile.tailAlphaPower));
+        point.alpha = baseAlpha *
+                      (profile.tailAlphaMin + (1.0f - profile.tailAlphaMin) * std::pow(taper, profile.tailAlphaPower));
     }
 }
 
@@ -136,16 +134,13 @@ void ZonaiWispOverlay::drawWisp(NVGcontext* vg, float x, float y, float width, f
 
     const std::vector<float>& xs = wisp.hasSmooth ? wisp.sx : wisp.x;
     const std::vector<float>& ys = wisp.hasSmooth ? wisp.sy : wisp.y;
-    buildScreenRibbon(xs, ys, wisp.pointCount, profile.curveSubdiv, baseAlpha, wisp.width, x, y, width, height, profile);
+    buildScreenRibbon(xs, ys, wisp.pointCount, profile.curveSubdiv, baseAlpha, wisp.width, x, y, width, height,
+                      profile);
     if (screenRibbon_.size() < 2) return;
 
     const int last = static_cast<int>(screenRibbon_.size()) - 1;
 
-    // A ribbon frequently has its head beyond an edge while a visible part
-    // of its tail is still crossing the screen.  Culling only from the head
-    // made that whole visible tail vanish on the exact frame the head left.
-    // Keep drawing until every sampled point has moved out of the padded
-    // viewport; NanoVG/Borealis performs the final per-segment clipping.
+    // A ribbon's tail can still be on screen after its head has left.
     bool anyRibbonPointOnScreen = false;
     for (const ScreenPoint& point : screenRibbon_) {
         if (isOnScreen(point.x, point.y, x, y, width, height)) {
@@ -170,6 +165,12 @@ void ZonaiWispOverlay::drawWisp(NVGcontext* vg, float x, float y, float width, f
         const float t = static_cast<float>(i) / static_cast<float>(last);
         const float segAlpha = p0.alpha;
         const float segW = p0.width;
+
+        const float pad = std::max(kScreenCullPad, segW * 1.1f * (1.0f + profile.haloBlur * 0.35f));
+        if (std::max(p0.x, p1.x) < x - pad || std::min(p0.x, p1.x) > x + width + pad ||
+            std::max(p0.y, p1.y) < y - pad || std::min(p0.y, p1.y) > y + height + pad) {
+            continue;
+        }
 
         if (drawHalo) {
             nvgBeginPath(vg);
@@ -261,27 +262,18 @@ EditorWallpaper::EditorWallpaper() {
 
 void EditorWallpaper::draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style /*style*/,
                            brls::FrameContext* /*ctx*/) {
-    if (!loadAttempted_) {
-        loadAttempted_ = true;
-        // Same raw-nvg load IconAtlas::ensureSheetResident uses for its sheet
-        // textures — deliberately not brls::Image::setImageFromRes, see the
-        // header comment.
+    // One texture shared by every screen, about 3.5 MB.
+    static int texture = 0;
+    static bool loadAttempted = false;
+    if (!loadAttempted) {
+        loadAttempted = true;
         const std::string filePath = std::string(BRLS_RESOURCES) + "assets/wallpaper/editor_background.jpg";
-        texture_ = nvgCreateImage(vg, filePath.c_str(), 0);
-        int texW = 0, texH = 0;
-        if (texture_ > 0) nvgImageSize(vg, texture_, &texW, &texH);
-        TOTK_LOG("wallpaper: draw box=(%.1f,%.1f,%.1f,%.1f) tex=%d texWH=(%d,%d) windowWH=(%u,%u) contentWH=(%.1f,%.1f)",
-                 x, y, width, height, texture_, texW, texH, brls::Application::windowWidth,
-                 brls::Application::windowHeight, brls::Application::contentWidth, brls::Application::contentHeight);
+        texture = nvgCreateImage(vg, filePath.c_str(), 0);
+        TOTK_LOG("wallpaper: loaded tex=%d", texture);
     }
-    if (texture_ <= 0 || width <= 0.0f || height <= 0.0f) return;
+    if (texture <= 0 || width <= 0.0f || height <= 0.0f) return;
 
-    // x/y/width/height here are the view's actual on-screen box, computed by
-    // the same ordinary (non-measure-function) Yoga sizing ZonaiWispOverlay
-    // relies on — the image pattern is built to exactly match it, so the
-    // draw always fills the real box regardless of the source JPG's own
-    // pixel dimensions.
-    NVGpaint paint = nvgImagePattern(vg, x, y, width, height, 0.0f, texture_, 1.0f);
+    NVGpaint paint = nvgImagePattern(vg, x, y, width, height, 0.0f, texture, 1.0f);
     nvgBeginPath(vg);
     nvgRect(vg, x, y, width, height);
     nvgFillPaint(vg, paint);
@@ -295,25 +287,12 @@ void attachEditorBackground(brls::Box* parent) {
         enableAButtonTouch(frame->getFooter());
     }
 
-    // Wisp first — attachWispOverlay always inserts at index 0, so at this
-    // point it's temporarily the frontmost-drawn-first (i.e. backmost) child.
+    // Both insert at the back, so the one added last is furthest back.
     attachWispOverlay(parent);
 
-    // Wallpaper second, explicitly at index 0 too: this bumps whatever's
-    // already there (the wisp overlay, if it was just added) to index 1, so
-    // the wisps paint just above the wallpaper instead of being hidden under
-    // it — see the header comment for the full ordering rationale.
     auto* wallpaper = new EditorWallpaper();
     wallpaper->setPositionType(brls::PositionType::ABSOLUTE);
-    // Pinning all four edges instead of top/left + width%/height%: logging
-    // confirmed the offset (top/left) and the percentage size were resolving
-    // against two different boxes — position ignored the parent's own
-    // padding (as absolute offsets normally do) while width%/height%
-    // subtracted it, leaving the view's right/bottom edges short of the
-    // parent's true bounds by exactly that padding. With all four edges
-    // pinned to 0, Yoga derives the size from the (consistently-referenced)
-    // offsets instead, so there's no percentage-vs-offset mismatch left to
-    // fall short.
+    // Pin all four edges: a percentage size would leave out the parent's padding.
     wallpaper->setPositionTop(0);
     wallpaper->setPositionLeft(0);
     wallpaper->setPositionRight(0);
@@ -326,10 +305,7 @@ void setCenteredHeaderTitle(brls::AppletFrame* frame, const std::string& text) {
     if (!frame) return;
     frame->setTitle("");
 
-    // 28px matches AppletFrame's own title style (style.cpp,
-    // brls/applet_frame/header_title_font_size) so this reads identically to
-    // the label it replaces, just centered across the header instead of
-    // left-aligned against it.
+    // Same size as the frame's own title.
     auto* label = new brls::Label();
     label->setFontSize(28.0f);
     label->setHorizontalAlign(brls::HorizontalAlign::CENTER);
@@ -341,10 +317,6 @@ void setCenteredHeaderTitle(brls::AppletFrame* frame, const std::string& text) {
     label->setPositionBottom(0);
     label->setText(text);
     frame->getHeader()->addView(label);
-}
-
-brls::View* ZonaiWispOverlay::create() {
-    return new ZonaiWispOverlay();
 }
 
 }  // namespace totk::ui

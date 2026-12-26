@@ -30,10 +30,8 @@ brls::View* AutobuildDetailActivity::createContentView() {
     root->setPadding(16, 16, 16, 16);
     root->setFocusable(false);
 
-    // This screen has no visible controls to focus: its commands live on the
-    // activity root. Give Borealis a tiny off-screen descendant as an input
-    // focus sink so actions bubble to `root` without drawing a cyan focus
-    // rectangle around the entire foreground activity.
+    // Nothing on this screen can be selected, but button presses need a focused view, so this one is
+    // kept out of sight.
     auto* focusSink = new brls::Box();
     focusSink->setPositionType(brls::PositionType::ABSOLUTE);
     focusSink->setPositionLeft(-64);
@@ -57,11 +55,7 @@ brls::View* AutobuildDetailActivity::createContentView() {
     image_->setWidthPercentage(100);
     image_->setHeightPercentage(100);
     image_->setScalingType(brls::ImageScalingType::FIT);
-    // Borealis's clipped FIT path fills the entire view with NanoVG's image
-    // paint, which clamps the outermost pixels into long horizontal smears
-    // when the source is narrower than this preview box. The FIT-computed
-    // image bounds are already centered and aspect-correct; drawing only
-    // those bounds leaves clean letterboxing around them instead.
+    // With clipping on, a picture narrower than the box has its edges smeared across it.
     image_->setClipsToBounds(false);
     image_->setCornerRadius(6);
     imageWrap->addView(image_);
@@ -98,10 +92,7 @@ brls::View* AutobuildDetailActivity::createContentView() {
     descriptionLabel_ = new brls::Label();
     descriptionLabel_->setFocusable(false);
     descriptionLabel_->setFontSize(16);
-    // Percentage width under this nested Yoga layout was still measured as
-    // unconstrained on hardware, leaving long descriptions on one clipped,
-    // animated line. An explicit content width forces Label's multiline
-    // measurement and wrapping path.
+    // In pixels, because the text doesn't wrap at a percentage width.
     descriptionLabel_->setWidth(1200);
     descriptionLabel_->setSingleLine(false);
     detailsPanel->addView(descriptionLabel_);
@@ -134,7 +125,12 @@ brls::View* AutobuildDetailActivity::createContentView() {
         },
         false, true);
     root->registerAction(
-        "Import to Slot", brls::BUTTON_A, [this](brls::View*) { doImport(); return true; }, false, true);
+        "Import to Slot", brls::BUTTON_A,
+        [this](brls::View*) {
+            doImport();
+            return true;
+        },
+        false, true);
     root->registerAction(
         "Prev Image", brls::BUTTON_LB,
         [this](brls::View*) {
@@ -192,7 +188,7 @@ void AutobuildDetailActivity::loadDetail() {
             if (descriptionLabel_) descriptionLabel_->setText(detail_.description);
             if (statusLabel_) {
                 statusLabel_->setText(detail_.caiFileUrl.empty() ? "This build has no downloadable blueprint."
-                                                                  : "Press A to import to an Autobuild slot.");
+                                                                 : "Press A to import to an Autobuild slot.");
             }
             showImage(0);
         });
@@ -208,9 +204,9 @@ void AutobuildDetailActivity::showImage(size_t index) {
     currentImageIndex_ = index % detail_.imageUrls.size();
     if (imageCounterLabel_) {
         imageCounterLabel_->setText(detail_.imageUrls.size() > 1
-                                         ? "Image " + std::to_string(currentImageIndex_ + 1) + " / " +
-                                               std::to_string(detail_.imageUrls.size()) + "  (L/R to cycle)"
-                                         : "");
+                                        ? "Image " + std::to_string(currentImageIndex_ + 1) + " / " +
+                                              std::to_string(detail_.imageUrls.size()) + "  (L/R to cycle)"
+                                        : "");
     }
 
     const std::string url = totk::net::hyruleWorksImageCdnUrl(detail_.imageUrls[currentImageIndex_], 640);
@@ -219,7 +215,7 @@ void AutobuildDetailActivity::showImage(size_t index) {
     brls::async([this, url, generation, requestIndex]() {
         const totk::net::HttpResponse response = totk::net::HttpClient::get(url);
         brls::sync([this, generation, requestIndex, response]() {
-            if (generation != generation_ || requestIndex != currentImageIndex_) return;  // superseded
+            if (generation != generation_ || requestIndex != currentImageIndex_) return;  // a newer request has started
             if (response.success && image_ && !totk::loadJpegFromMem(image_, response.body)) {
                 TOTK_LOG("autobuild detail: image decode failed");
             }
@@ -264,22 +260,14 @@ void AutobuildDetailActivity::doImport() {
                 std::string importError;
                 size_t draftPosition = 0;
                 const bool imported = target.isFavorite
-                    ? editor.importAutobuilderFavorite(target.favoriteIndex, *blueprintPtr, importError, &draftPosition)
-                    : editor.importAutobuilderHistory(target.historyDraftPosition, *blueprintPtr, importError,
-                                                       &draftPosition);
+                                          ? editor.importAutobuilderFavorite(target.favoriteIndex, *blueprintPtr,
+                                                                             importError, &draftPosition)
+                                          : editor.importAutobuilderHistory(*blueprintPtr, importError, &draftPosition);
                 if (imported) {
                     editor.saveAutobuilder();
 
-                    // Deliberately not touching the console's icon cache
-                    // here (invalidate or otherwise) — confirmed 2026-08-19
-                    // that a full clear is the only thing that visibly
-                    // resets an in-game tile, but it wipes every other
-                    // Favorite/Weapon/Shield render too, which is worse than
-                    // the stale-thumbnail-on-a-reused-position problem it
-                    // solves. A freshly imported build on a never-used
-                    // position already shows blank in-game with no code
-                    // needed. This app's own Autobuild list uses a separate
-                    // SD-side icon (below), unaffected by any of this.
+                    // Kept for our own list. The game's thumbnail cache is left alone: refreshing
+                    // one picture would mean clearing all of them.
                     if (!firstImageUrl.empty()) {
                         const std::string url = totk::net::hyruleWorksImageCdnUrl(firstImageUrl, 300);
                         const auto blueprintBytes = blueprintPtr->combinedActorInfo;
@@ -296,7 +284,7 @@ void AutobuildDetailActivity::doImport() {
                     std::string message;
                     if (imported) {
                         message = target.isFavorite ? "Imported to Favorite " + std::to_string(target.favoriteIndex + 1)
-                                                     : "Imported to History";
+                                                    : "Imported to History";
                     } else {
                         message = importError;
                     }

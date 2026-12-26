@@ -11,7 +11,8 @@ namespace totk::ui {
 
 class ThemeImportActivity : public brls::Activity {
 public:
-    ThemeImportActivity(std::string startDirectory, std::function<void(bool success, const std::string& message)> onFinished);
+    ThemeImportActivity(std::string startDirectory,
+                        std::function<void(bool success, const std::string& message)> onFinished);
 
     brls::View* createContentView() override;
 

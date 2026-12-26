@@ -11,17 +11,11 @@ struct ItemEntry;
 
 namespace totk::save_editor {
 
-// Minimal icon-grid picker activity for the editor: either a single
-// save-editor catalog category (add weapon) or a mixed-category item set
-// (fuse material — spans weapons/bows/shields/materials/food). Built
-// synchronously in one pass, no deferred batching or grid caching — mirrors
-// WeaponsActivity::buildGrid(). Icons come from the atlas (ItemDatabase's
-// per-category or per-id path candidates); a mixed grid resolves each
-// item's category by its id since ItemEntry doesn't carry one.
+// Icon grid for choosing an item, from one category or from a mixed list such as fuse materials.
 class ItemPickerActivity : public brls::Activity {
 public:
     static ItemPickerActivity* forCategory(std::string category, std::string title,
-                                            std::function<void(const std::string& id)> onSelected);
+                                           std::function<void(const std::string& id)> onSelected);
     static ItemPickerActivity* forMixedGrid(std::string title, std::vector<totk::ItemEntry> items,
                                             std::function<void(const std::string& id)> onSelected);
 
@@ -34,9 +28,9 @@ private:
                        std::function<void(const std::string& id)> onSelected);
 
     std::string title_;
-    std::string category_;  // empty => mixed-category grid, resolve per item id
-    std::vector<totk::ItemEntry> baseItems_;  // full, unfiltered catalog passed in at construction
-    std::vector<totk::ItemEntry> items_;      // baseItems_ after the current search/sort is applied
+    std::string category_;                    // empty for a mixed list
+    std::vector<totk::ItemEntry> baseItems_;  // everything that can be chosen
+    std::vector<totk::ItemEntry> items_;      // what matches the search, sorted
     std::function<void(const std::string& id)> onSelected_;
 
     std::string searchQuery_;

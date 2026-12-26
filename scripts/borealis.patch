@@ -1,0 +1,218 @@
+diff --git a/library/include/borealis/core/cache_helper.hpp b/library/include/borealis/core/cache_helper.hpp
+index 0236dfe..5eaadfa 100644
+--- a/library/include/borealis/core/cache_helper.hpp
++++ b/library/include/borealis/core/cache_helper.hpp
+@@ -247,6 +247,13 @@ class TextureCache : public Singleton<TextureCache>
+ 
+     int getCache(const std::string& key) { return cache.get(key); }
+ 
++    bool hasCacheKey(const std::string& key) {
++        for (auto& i : cache.getCacheList()) {
++            if (i.key == key && !i.dirty) return true;
++        }
++        return false;
++    }
++
+     /**
+      * Add cache
+      */
+diff --git a/library/include/borealis/views/image.hpp b/library/include/borealis/views/image.hpp
+index 69b0f7c..731018c 100644
+--- a/library/include/borealis/views/image.hpp
++++ b/library/include/borealis/views/image.hpp
+@@ -105,6 +105,11 @@ class Image : public View
+      */
+     void setImageFromMem(const unsigned char* data, int size);
+ 
++    /**
++     * Shows part of a larger picture that is already in the texture cache as "@res/" + atlasResPath.
++     */
++    void setImageFromAtlasRes(const std::string& atlasResPath, float srcX, float srcY, float srcW, float srcH);
++
+     virtual void innerSetImage(int texture);
+ 
+     void setImageAsync(std::function<void(std::function<void(const std::string&, size_t length)>)> cb);
+@@ -162,6 +167,12 @@ class Image : public View
+     float imageHeight = 0;
+     float imageWidth  = 0;
+ 
++    bool useAtlasSubrect = false;
++    float atlasSrcX      = 0;
++    float atlasSrcY      = 0;
++    float atlasSrcW      = 0;
++    float atlasSrcH      = 0;
++
+     bool freeTexture = true;
+ };
+ 
+diff --git a/library/lib/core/theme.cpp b/library/lib/core/theme.cpp
+index aa63fa0..2af74d6 100644
+--- a/library/lib/core/theme.cpp
++++ b/library/lib/core/theme.cpp
+@@ -137,6 +137,9 @@ static ThemeValues darkThemeValues = {
+ 
+     // Spinner
+     { "brls/spinner/bar_color", nvgRGBA(192, 192, 192, 80) }, // TODO: get this right
++
++    // Cursor
++    { "brls/cursor/tint", nvgRGBA(0, 255, 204, 255) },
+ };
+ 
+ ThemeValues::ThemeValues(std::initializer_list<std::pair<std::string, NVGcolor>> list)
+diff --git a/library/lib/platforms/switch/switch_input.cpp b/library/lib/platforms/switch/switch_input.cpp
+index b6ac3a8..9a59434 100644
+--- a/library/lib/platforms/switch/switch_input.cpp
++++ b/library/lib/platforms/switch/switch_input.cpp
+@@ -282,8 +282,9 @@ void SwitchInputManager::updateTouchStates(std::vector<RawTouchState>* states)
+             RawTouchState state;
+             state.pressed    = true;
+             state.fingerId   = hidState.touches[i].finger_id;
+-            state.position.x = hidState.touches[i].x / Application::windowScale;
+-            state.position.y = hidState.touches[i].y / Application::windowScale;
++            // Always reported as 1280x720, also when docked and drawing at 1080p.
++            state.position.x = hidState.touches[i].x * Application::contentWidth / 1280.0f;
++            state.position.y = hidState.touches[i].y * Application::contentWidth / 1280.0f;
+             states->push_back(state);
+         }
+     }
+@@ -473,16 +474,19 @@ void SwitchInputManager::setPointerLock(bool lock)
+ 
+ void SwitchInputManager::drawCursor(NVGcontext* vg)
+ {
+-    initCursor(vg);
+     if (!pointerLocked)
+     {
+-        this->paint.xform[4] = lastCursorPosition.x;
+-        this->paint.xform[5] = lastCursorPosition.y;
+-
++        NVGcolor tint = Application::getTheme()["brls/cursor/tint"];
+         nvgBeginPath(vg);
+-        nvgRect(vg, lastCursorPosition.x, lastCursorPosition.y, this->cursorWidth, this->cursorHeight);
+-        nvgFillPaint(vg, this->paint);
++        nvgMoveTo(vg, lastCursorPosition.x, lastCursorPosition.y);
++        nvgLineTo(vg, lastCursorPosition.x + 16.0f, lastCursorPosition.y + 20.0f);
++        nvgLineTo(vg, lastCursorPosition.x + 6.0f, lastCursorPosition.y + 20.0f);
++        nvgClosePath(vg);
++        nvgFillColor(vg, tint);
+         nvgFill(vg);
++        nvgStrokeColor(vg, nvgRGBA(0, 0, 0, 120));
++        nvgStrokeWidth(vg, 1.0f);
++        nvgStroke(vg);
+     }
+ }
+ 
+diff --git a/library/lib/views/applet_frame.cpp b/library/lib/views/applet_frame.cpp
+index 9d7fd9d..3e3e285 100644
+--- a/library/lib/views/applet_frame.cpp
++++ b/library/lib/views/applet_frame.cpp
+@@ -174,9 +174,9 @@ void AppletFrame::popContentView(std::function<void(void)> cb)
+         {
+ #ifndef IOS // Do not close the app in iOS
+             auto dialog = new brls::Dialog("hints/exit_hint"_i18n);
+-            dialog->addButton("hints/cancel"_i18n, []() {});
+             dialog->addButton("hints/ok"_i18n, []()
+                 { Application::quit(); });
++            dialog->addButton("hints/cancel"_i18n, []() {});
+             dialog->open();
+ #endif
+         }
+diff --git a/library/lib/views/image.cpp b/library/lib/views/image.cpp
+index 04db052..336045d 100644
+--- a/library/lib/views/image.cpp
++++ b/library/lib/views/image.cpp
+@@ -180,8 +180,24 @@ void Image::draw(NVGcontext* vg, float x, float y, float width, float height, St
+     float coordX = x + this->imageX;
+     float coordY = y + this->imageY;
+ 
+-    this->paint.xform[4] = coordX;
+-    this->paint.xform[5] = coordY;
++    if (this->useAtlasSubrect)
++    {
++        // An image paint always covers the whole texture, so scale and move it until the wanted
++        // part lands on this view.
++        int fullW = 0, fullH = 0;
++        nvgImageSize(vg, this->texture, &fullW, &fullH);
++        float scaleX = (this->atlasSrcW > 0.0f && this->imageWidth > 0.0f) ? (this->imageWidth / this->atlasSrcW) : 1.0f;
++        float scaleY = (this->atlasSrcH > 0.0f && this->imageHeight > 0.0f) ? (this->imageHeight / this->atlasSrcH) : 1.0f;
++        this->paint.extent[0] = (float)fullW * scaleX;
++        this->paint.extent[1] = (float)fullH * scaleY;
++        this->paint.xform[4]  = coordX - (this->atlasSrcX * scaleX);
++        this->paint.xform[5]  = coordY - (this->atlasSrcY * scaleY);
++    }
++    else
++    {
++        this->paint.xform[4] = coordX;
++        this->paint.xform[5] = coordY;
++    }
+ 
+     nvgBeginPath(vg);
+     if (getClipsToBounds())
+@@ -274,7 +290,15 @@ void Image::invalidateImageBounds()
+ 
+     // Create the paint - actual X and Y positions are updated every frame in draw() to apply translation (scrolling...)
+     NVGcontext* vg = Application::getNVGContext();
+-    this->paint    = nvgImagePattern(vg, 0, 0, this->imageWidth, this->imageHeight, 0, this->texture, 1.0f);
++    if (this->useAtlasSubrect)
++    {
++        // draw() works out the real size and position.
++        this->paint = nvgImagePattern(vg, 0, 0, this->atlasSrcW, this->atlasSrcH, 0, this->texture, 1.0f);
++    }
++    else
++    {
++        this->paint = nvgImagePattern(vg, 0, 0, this->imageWidth, this->imageHeight, 0, this->texture, 1.0f);
++    }
+ }
+ 
+ size_t Image::checkCache(const std::string& path)
+@@ -298,6 +322,8 @@ size_t Image::checkCache(const std::string& path)
+ 
+ void Image::setImageFromRes(const std::string& path)
+ {
++    this->useAtlasSubrect = false;
++
+     // Let TextureCache to manage when to delete texture
+     this->setFreeTexture(false);
+ 
+@@ -347,12 +373,42 @@ void Image::setImageFromFile(const std::string& path)
+ 
+ void Image::setImageFromMem(const unsigned char* data, int size)
+ {
++    this->useAtlasSubrect = false;
+     NVGcontext* vg = Application::getNVGContext();
+ 
+     // Load texture
+     innerSetImage(nvgCreateImageMem(vg, 0, const_cast<unsigned char*>(data), size));
+ }
+ 
++void Image::setImageFromAtlasRes(const std::string& atlasResPath, float srcX, float srcY, float srcW, float srcH)
++{
++    this->setFreeTexture(false);
++    this->useAtlasSubrect = true;
++    this->atlasSrcX       = srcX;
++    this->atlasSrcY       = srcY;
++    this->atlasSrcW       = srcW;
++    this->atlasSrcH       = srcH;
++
++    const std::string cacheKey = "@res/" + atlasResPath;
++    const int tex              = TextureCache::instance().getCache(cacheKey);
++    if (tex <= 0)
++    {
++        Logger::error("Atlas texture is not loaded: {}", atlasResPath);
++        return;
++    }
++    if (this->texture != tex)
++    {
++        if (this->texture > 0)
++            TextureCache::instance().removeCache(this->texture);
++        this->texture = tex;
++    }
++
++    this->originalImageWidth  = srcW;
++    this->originalImageHeight = srcH;
++    this->invalidateImageBounds();
++    this->invalidate();
++}
++
+ void Image::setImageAsync(std::function<void(std::function<void(const std::string&, size_t length)>)> cb)
+ {
+     ASYNC_RETAIN

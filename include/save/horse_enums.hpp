@@ -27,7 +27,6 @@ public:
     static const std::vector<IntEnumOption>& statPull();
 
     static std::string labelForValue(const std::vector<ItemEnumOption>& options, uint32_t value);
-    static std::string labelForValue(const std::vector<IntEnumOption>& options, int32_t value);
     static int indexForValue(const std::vector<IntEnumOption>& options, int32_t value);
     static std::vector<std::string> labelsFor(const std::vector<IntEnumOption>& options);
 };

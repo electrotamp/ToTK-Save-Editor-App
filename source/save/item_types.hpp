@@ -12,6 +12,9 @@ struct EquipmentItem {
     std::string category;
     std::string id;
     int32_t durability = 70;
+    // What the save held when it was opened; 0 for newly added items. Some
+    // items legitimately exceed the usual ceiling, so this raises it.
+    int32_t loadedDurability = 0;
     uint32_t modifier = 0;
     int32_t modifierValue = 0;
     std::string fuseId;

@@ -28,7 +28,6 @@ public:
     std::string readWString16(size_t offset, size_t maxChars) const;
 
     void writeU8(size_t offset, uint8_t value);
-    void writeU16(size_t offset, uint16_t value);
     void writeU32(size_t offset, uint32_t value);
     void writeS32(size_t offset, int32_t value);
     void writeF32(size_t offset, float value);
@@ -36,5 +35,7 @@ public:
     void writeString(size_t offset, const std::string& value, size_t maxLength);
 
 private:
+    void checkRange(size_t offset, size_t length) const;
+
     std::vector<uint8_t> data_;
 };

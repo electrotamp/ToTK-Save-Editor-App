@@ -11,15 +11,16 @@ LocationNames& LocationNames::instance() {
     return data;
 }
 
-LocationNames::LocationNames() { load(); }
+LocationNames::LocationNames() {
+    load();
+}
 
 void LocationNames::load() {
     std::unordered_map<std::string, std::string> loaded;
     try {
         const auto json = nlohmann::json::parse(totk::loadResourceText("data/location_names.json"));
         for (auto it = json.begin(); it != json.end(); ++it) {
-            // Skip non-string entries (e.g. a stray metadata object) instead
-            // of letting one bad key throw away everything already parsed.
+            // One bad entry shouldn't discard the rest.
             if (!it.value().is_string()) continue;
             loaded[it.key()] = it.value().get<std::string>();
         }

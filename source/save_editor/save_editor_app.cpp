@@ -1,19 +1,18 @@
-﻿#include "save_editor/save_editor_app.hpp"
+#include "save_editor/save_editor_app.hpp"
 
 #include "app/app_state.hpp"
 #include "save_editor/glow_panel.hpp"
 #include "save_editor/heart_icon.hpp"
 #include "save_editor/save_editor_stats.hpp"
+#include "save_editor/save_source_activity.hpp"
 #include "save_editor/tab_host_activity.hpp"
 #include "save/caption_parser.hpp"
 #include "save/completism_data.hpp"
 #include "save/save_editor.hpp"
 #include "ui/theme_import_activity.hpp"
 #include "ui/zonai_wisp_overlay.hpp"
-#include "util/debug_stage.hpp"
 #include "util/icon_atlas.hpp"
 #include "util/image_loader.hpp"
-#include "util/perf_trace.hpp"
 #include "util/totk_log.hpp"
 
 #include <borealis/core/application.hpp>
@@ -22,27 +21,14 @@
 
 #include <algorithm>
 
-#if defined(__SWITCH__)
 #include "platform/switch_save_mount.hpp"
-#endif
 
 namespace totk::save_editor {
 
 namespace {
 
-#if defined(TOTK_ATLAS_ALL)
-constexpr const char* kWeaponsSheetPath = "assets/icon_atlas/atlas_0.png";
-#else
-constexpr const char* kWeaponsSheetPath = "assets/icon_atlas/weapons_0.png";
-#endif
-
-// Picker master-detail layout: fixed-width glow panel on the left, the rest
-// of the content width on the right for the slot list. Shared between
-// createContentView (which sizes the ScrollingFrame) and makeSlotRow (which
-// must size each row to match — a percentage width here hits the same Yoga
-// stretch-under-ScrollingFrame quirk documented on TabHostActivity's grid
-// scrollbar-alignment comment, so every row must get this exact pixel width
-// like the pre-redesign rows did).
+// The slot list gets the width left over by the detail panel. Rows need the exact pixel width too,
+// since percentages don't resolve properly inside a ScrollingFrame.
 constexpr float kDetailPanelWidth = 460.0f;
 constexpr float kSlotListWidth = 1264.0f - 40.0f - kDetailPanelWidth - 24.0f;
 
@@ -62,9 +48,7 @@ void wireVerticalFocus(const std::vector<brls::View*>& rows) {
     }
 }
 
-// A "Label ......... value" row for the detail panel's stat list. Returns
-// the value label so the caller can update its text per-slot; the caption
-// label's text is fixed at construction.
+// Adds a caption and value row, and returns the value's label.
 brls::Label* addStatRow(brls::Box* parent, const std::string& caption) {
     auto* row = new brls::Box();
     row->setAxis(brls::Axis::ROW);
@@ -99,21 +83,6 @@ std::string formatThousands(uint32_t value) {
     return digits;
 }
 
-bool preloadWeaponsAtlasSheet() {
-    TOTK_STAGE("editor.atlas.ensureLoaded");
-    if (!IconAtlas::instance().ensureLoaded()) {
-        TOTK_LOG("editor: atlas manifest load failed");
-        return false;
-    }
-    TOTK_STAGE("editor.atlas.sheetResident");
-    if (!IconAtlas::instance().ensureSheetResident(kWeaponsSheetPath)) {
-        TOTK_LOG("editor: weapons sheet GPU load failed");
-        return false;
-    }
-    TOTK_LOG("editor: weapons sheet ready entries=%zu", IconAtlas::instance().entryCount());
-    return true;
-}
-
 }  // namespace
 
 brls::View* PickerActivity::createContentView() {
@@ -125,8 +94,7 @@ brls::View* PickerActivity::createContentView() {
     root->setFocusable(false);
     root->setPadding(12.0f, 40.0f, 28.0f, 40.0f);
 
-    // --- Left: detail panel for the focused slot (thumbnail, location,
-    // date, hearts/stamina/playtime) ---
+    // Left: details of the focused slot
     detailPanel_ = new GlowPanel();
     detailPanel_->setAxis(brls::Axis::COLUMN);
     detailPanel_->setWidth(kDetailPanelWidth);
@@ -135,9 +103,7 @@ brls::View* PickerActivity::createContentView() {
     detailPanel_->setMarginRight(24.0f);
     detailPanel_->setFocusable(false);
     detailPanel_->setPadding(16.0f);
-    // Fully opaque — a translucent panel background let the glow halo bleed
-    // through into the thumbnail/text area instead of staying outside the
-    // panel edges where it belongs.
+    // Opaque, so the glow only shows outside the panel.
     detailPanel_->setBackgroundColor(nvgRGBA(10, 24, 26, 255));
 
     detailThumb_ = new brls::Image();
@@ -202,22 +168,53 @@ brls::View* PickerActivity::createContentView() {
 
     root->addView(detailPanel_);
 
-    // --- Right: compact scrollable slot list ---
+    // Right: where the saves come from, above the slot list
+    auto* right = new brls::Box();
+    right->setAxis(brls::Axis::COLUMN);
+    right->setWidth(kSlotListWidth);
+    right->setHeightPercentage(100);
+    right->setFocusable(false);
+
+    // Never rebuilt, so it can hold the focus while the rows below are replaced or when there are no
+    // saves.
+    sourceRow_ = new brls::Box();
+    sourceRow_->setAxis(brls::Axis::ROW);
+    sourceRow_->setAlignItems(brls::AlignItems::CENTER);
+    sourceRow_->setWidth(kSlotListWidth);
+    sourceRow_->setHeight(48.0f);
+    sourceRow_->setShrink(0);
+    sourceRow_->setMarginBottom(12.0f);
+    sourceRow_->setPadding(0.0f, 14.0f, 0.0f, 14.0f);
+    sourceRow_->setCornerRadius(6.0f);
+    sourceRow_->setBackgroundColor(nvgRGBA(255, 255, 255, 12));
+    sourceRow_->setFocusable(true);
+
+    sourceLabel_ = new brls::Label();
+    sourceLabel_->setFocusable(false);
+    sourceLabel_->setFontSize(16);
+    sourceLabel_->setGrow(1.0f);
+    sourceLabel_->setSingleLine(true);
+    sourceRow_->addView(sourceLabel_);
+
+    auto* changeLabel = new brls::Label();
+    changeLabel->setFocusable(false);
+    changeLabel->setFontSize(14);
+    changeLabel->setTextColor(nvgRGB(0, 255, 204));
+    changeLabel->setText("Change");
+    sourceRow_->addView(changeLabel);
+
+    const auto chooseSave = [](brls::View*) {
+        brls::Application::pushActivity(new SaveSourceActivity(), brls::TransitionAnimation::NONE);
+        return true;
+    };
+    sourceRow_->registerAction("Choose Save", brls::BUTTON_A, chooseSave);
+    sourceRow_->addGestureRecognizer(new brls::TapGestureRecognizer(sourceRow_));
+    right->addView(sourceRow_);
+
     auto* scroll = new brls::ScrollingFrame();
-    // root is ROW axis (detail panel + list side by side), so grow(1.0f)
-    // here would only compete for horizontal space along the main axis —
-    // height needs to be explicit, matching detailPanel_'s
-    // setHeightPercentage(100). Without it the frame was sizing to
-    // something near-zero, clipping every row's content out of view even
-    // though all of them existed in the tree.
-    scroll->setHeightPercentage(100);
+    scroll->setGrow(1.0f);
     scroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
     scroll->setFocusable(false);
-    // Same scrollbar-alignment fix as every other editor screen (explicit
-    // pixel width so the frame's right edge — and thus its scrollbar —
-    // lands flush with the AppletFrame divider's inset) — see
-    // TabHostActivity::buildEquipmentGrid's matching comment. Width is what's left
-    // after the 40px left/right page padding and the detail panel.
     scroll->setWidth(kSlotListWidth);
     scroll->setAlignSelf(brls::AlignSelf::FLEX_START);
 
@@ -226,67 +223,83 @@ brls::View* PickerActivity::createContentView() {
     slotList_->setWidthPercentage(100);
     slotList_->setFocusable(false);
     scroll->setContentView(slotList_);
-    root->addView(scroll);
+    right->addView(scroll);
+    root->addView(right);
 
     auto* frame = new brls::AppletFrame(root);
-    // Left empty — the logo baked into the wallpaper already reads "ToTK
-    // Save Editor", and this screen has no tab name to show in its place.
+    // The logo in the wallpaper already shows the app's name.
     frame->setTitle("");
+    frame->registerAction("Choose Save", brls::BUTTON_Y, chooseSave);
     frame->registerAction("Import Theme", brls::BUTTON_X, [](brls::View*) {
-        totk::ui::pushThemeImportPicker([](bool success, const std::string& message) {
-            brls::Application::notify(message);
-        });
+        totk::ui::pushThemeImportPicker([](bool, const std::string& message) { brls::Application::notify(message); });
         return true;
     });
-    // Attached to the AppletFrame itself, not root — see TabHostActivity's
-    // matching comment (save_editor_app.cpp -> tab_host_activity.cpp) for why:
-    // root is only the frame's content slot, confined between the header and
-    // footer bars, so a wallpaper/wisp sized to root fell short of the true
-    // screen edges. Also drops the frame's previous ViewBackground::SIDEBAR —
-    // that painted its own opaque gradient over the header/footer area,
-    // which would have hidden the wallpaper there.
     totk::ui::attachEditorBackground(frame);
     return frame;
 }
 
 void PickerActivity::populateSlots() {
-    if (slotsPopulated_) return;
-    slotsPopulated_ = true;
-
     if (!slotList_) return;
 
-    AppState::instance().preloadSaveSlots();
+    // Also runs when the save source changes. The new generation stops queued work that still refers
+    // to the previous rows.
+    const uint32_t generation = ++listGeneration_;
+    shownSourceRevision_ = AppState::instance().saveSourceRevision();
+
+    brls::Application::giveFocus(sourceRow_);  // off the rows about to be freed
+    pendingThumbnails_.clear();
+    slotRows_.clear();
+    slotDetails_.clear();
+    slotList_->clearViews();
+    detailLoadedIndex_ = static_cast<size_t>(-1);
+
+    const std::string source = AppState::instance().saveSourceLabel();
+    sourceLabel_->setText(source.empty() ? "Choose a save" : source);
+
     slots_ = AppState::instance().preloadedSaveSlots();
     TOTK_LOG("editor: populateSlots slotList=%p slots=%zu", static_cast<void*>(slotList_), slots_.size());
 
     if (slots_.empty()) {
         auto* empty = new brls::Label();
         std::string message = "No saves found.";
-#if defined(__SWITCH__)
         if (!SwitchSaveMount::isMounted()) {
             message += "\n\n" + SwitchSaveMount::lastError();
         }
         TOTK_LOG("editor: populateSlots empty, mounted=%d error=%s", SwitchSaveMount::isMounted() ? 1 : 0,
                  SwitchSaveMount::lastError().c_str());
-#endif
         empty->setText(message);
         slotList_->addView(empty);
+        sourceRow_->setCustomNavigationRoute(brls::FocusDirection::DOWN, sourceRow_);
+        clearDetailPanel();
         return;
     }
 
-    slotRows_.clear();
+    // Headings only when there are two save files to tell apart.
+    const bool hasSecondFile = slots_.back().saveFile == 2;
     slotRows_.reserve(slots_.size());
     for (size_t i = 0; i < slots_.size(); ++i) {
-        brls::Box* row = makeSlotRow(slots_[i], i);
+        if (hasSecondFile && (i == 0 || slots_[i].saveFile != slots_[i - 1].saveFile)) {
+            auto* heading = new brls::Label();
+            heading->setFocusable(false);
+            heading->setFontSize(15);
+            heading->setTextColor(nvgRGB(0, 255, 204));
+            heading->setText(slots_[i].saveFile == 2 ? "Save file 2 (Switch 2 Edition)" : "Save file 1");
+            heading->setMarginTop(i == 0 ? 0.0f : 8.0f);
+            heading->setMarginBottom(8.0f);
+            slotList_->addView(heading);
+        }
+        brls::Box* row = makeSlotRow(slots_[i]);
         slotList_->addView(row);
         slotRows_.push_back(row);
     }
     wireVerticalFocus(slotRows_);
+    slotRows_.front()->setCustomNavigationRoute(brls::FocusDirection::UP, sourceRow_);
+    sourceRow_->setCustomNavigationRoute(brls::FocusDirection::DOWN, slotRows_.front());
 
     TOTK_LOG("editor: picker ready slots=%zu", slots_.size());
 
     if (!pendingThumbnails_.empty()) {
-        brls::sync([this]() { deferLoadThumbnails(0); });
+        brls::sync([this, generation]() { deferLoadThumbnails(0, generation); });
     }
 
     if (!focusSubscribed_) {
@@ -301,15 +314,13 @@ void PickerActivity::populateSlots() {
         });
     }
 
-    // Slot 0 computed synchronously (same cost as before — one slot's worth
-    // of parsing) since it's shown immediately below; the rest precompute
-    // one-per-frame in the background so scrolling to them afterward is
-    // instant instead of re-parsing progress.sav on every focus change.
+    // The first slot is shown right away. The others are read one per frame, so moving through the
+    // list never has to wait for a save to load.
     slotDetails_.assign(slots_.size(), SlotDetail{});
     computeSlotDetail(0);
     updateDetailPanel(0);
     if (slots_.size() > 1) {
-        brls::sync([this]() { deferPrecomputeDetails(1); });
+        brls::sync([this, generation]() { deferPrecomputeDetails(1, generation); });
     }
 }
 
@@ -331,25 +342,39 @@ void PickerActivity::computeSlotDetail(size_t index) {
 
     detail.korokDone = editor.countCompletedHashes("koroks_hidden") + editor.countCompletedHashes("koroks_carry");
     detail.korokTotal = static_cast<int>(totk::CompletismData::instance().hashesFor("koroks_hidden").size() +
-                                          totk::CompletismData::instance().hashesFor("koroks_carry").size());
+                                         totk::CompletismData::instance().hashesFor("koroks_carry").size());
     detail.shrineDone = editor.countCompletedHashes("shrines_found");
     detail.shrineTotal = static_cast<int>(totk::CompletismData::instance().hashesFor("shrines_found").size());
     detail.lightrootDone = editor.countCompletedHashes("lightroots_found");
     detail.lightrootTotal = static_cast<int>(totk::CompletismData::instance().hashesFor("lightroots_found").size());
 
     TOTK_LOG("editor: slot detail computed slot=%d koroks=%d/%d shrines=%d/%d lightroots=%d/%d", slot.slotIndex,
-              detail.korokDone, detail.korokTotal, detail.shrineDone, detail.shrineTotal, detail.lightrootDone,
-              detail.lightrootTotal);
+             detail.korokDone, detail.korokTotal, detail.shrineDone, detail.shrineTotal, detail.lightrootDone,
+             detail.lightrootTotal);
 }
 
-void PickerActivity::deferPrecomputeDetails(size_t index) {
-    if (index >= slots_.size()) return;
+void PickerActivity::deferPrecomputeDetails(size_t index, uint32_t generation) {
+    if (generation != listGeneration_ || index >= slots_.size()) return;
     computeSlotDetail(index);
     const size_t next = index + 1;
     if (next < slots_.size()) {
-        brls::sync([this, next]() { deferPrecomputeDetails(next); });
+        brls::sync([this, next, generation]() { deferPrecomputeDetails(next, generation); });
     } else {
         TOTK_LOG("editor: slot detail precompute done slots=%zu", slots_.size());
+    }
+}
+
+void PickerActivity::clearDetailPanel() {
+    detailNameLabel_->setText("No save selected");
+    detailDateLabel_->setText("");
+    detailAutosaveLabel_->setText("");
+    detailThumb_->clear();
+    detailPlaytimeLabel_->setText("--:--:--");
+    detailHeartsRow_->clearViews();
+    detailStaminaRow_->clearViews();
+    for (brls::Label* label :
+         {detailRupeesLabel_, detailBatteryLabel_, detailKorokLabel_, detailShrineLabel_, detailLightrootLabel_}) {
+        label->setText("--");
     }
 }
 
@@ -360,7 +385,7 @@ void PickerActivity::updateDetailPanel(size_t index) {
 
     if (detailNameLabel_) {
         detailNameLabel_->setText(!slot.locationName.empty() ? slot.locationName
-                                                               : "Slot " + std::to_string(slot.slotIndex));
+                                                             : "Slot " + std::to_string(slot.slotIndex));
     }
     if (detailDateLabel_) {
         detailDateLabel_->setText(slot.hasCaption ? slot.formattedDate : "Save time unavailable");
@@ -379,14 +404,8 @@ void PickerActivity::updateDetailPanel(size_t index) {
         }
     }
 
-    // Hearts/stamina/playtime/completion stats aren't in caption.sav and are
-    // too slow to parse fresh on every focus change (full progress.sav parse
-    // + hundreds of completion-flag lookups) — read from the precomputed
-    // cache instead (see computeSlotDetail/deferPrecomputeDetails). Slot 0 is
-    // guaranteed ready by the time this first runs; other slots fill in over
-    // the following frames, so a value briefly reads as "--" only if you
-    // navigate to a not-yet-computed slot within the first few frames after
-    // the picker opens.
+    // These come from the cache filled by deferPrecomputeDetails(), and read "--" until it reaches
+    // this slot.
     const bool haveDetail = index < slotDetails_.size();
     const SlotDetail emptyDetail{};
     const SlotDetail& detail = haveDetail ? slotDetails_[index] : emptyDetail;
@@ -398,10 +417,7 @@ void PickerActivity::updateDetailPanel(size_t index) {
 
     if (detailHeartsRow_) {
         detailHeartsRow_->clearViews();
-        // maxHearts is stored in quarter-heart units (see
-        // save_editor_stats.cpp's heartOptions()). Fixed 10-heart display is
-        // a simplification — real max can go up to 30 hearts — good enough
-        // for an at-a-glance preview, not meant to be exact.
+        // maxHearts counts quarter hearts. The preview shows up to 10 hearts.
         constexpr int kHeartCount = 10;
         const int hearts = loaded ? std::min(kHeartCount, static_cast<int>(detail.maxHearts / 4)) : 0;
         for (int i = 0; i < kHeartCount; ++i) {
@@ -416,12 +432,8 @@ void PickerActivity::updateDetailPanel(size_t index) {
 
     if (detailStaminaRow_) {
         detailStaminaRow_->clearViews();
-        // 3 wheels of 5 fifths each = 15 segments total, matching exactly
-        // how the editor's own stamina selector (kStaminaOptions in
-        // save_editor_stats.cpp) counts: index 0 ("1 wheel") = 5/15, index 5
-        // ("2 wheels") = 10/15, index 10 ("3 wheels") = 15/15 (full). The
-        // table's last entry ("Infinite (editor)") isn't a normal wheel step
-        // — it clamps to a full bar rather than reading as an extra segment.
+        // Three wheels of five segments, the same steps as the stamina choices on the Stats tab. The
+        // last choice, infinite, shows as full.
         constexpr int kStaminaSegments = 15;
         int filled = 0;
         if (loaded) {
@@ -433,8 +445,7 @@ void PickerActivity::updateDetailPanel(size_t index) {
             seg->setWidth(11.0f);
             seg->setHeight(10.0f);
             seg->setMarginRight(2.0f);
-            // Every 5th segment is a wheel boundary — a hair more gap there
-            // reads as 3 groups of 5 instead of one undifferentiated strip.
+            // A wider gap between wheels.
             if ((i + 1) % 5 == 0 && i + 1 != kStaminaSegments) seg->setMarginRight(6.0f);
             seg->setCornerRadius(2.0f);
             seg->setFocusable(false);
@@ -447,14 +458,13 @@ void PickerActivity::updateDetailPanel(size_t index) {
         detailRupeesLabel_->setText(loaded ? formatThousands(detail.rupees) : "--");
     }
     if (detailBatteryLabel_) {
-        // maxBattery is linear (unlike stamina) — 1000 units per energy
-        // cell, see batteryOptions() in save_editor_stats.cpp.
-        detailBatteryLabel_->setText(
-            loaded ? std::to_string(static_cast<int>(detail.maxBattery / 1000.0f)) + " cells" : "--");
+        // 1000 units per energy cell.
+        detailBatteryLabel_->setText(loaded ? std::to_string(static_cast<int>(detail.maxBattery / 1000.0f)) + " cells"
+                                            : "--");
     }
     if (detailKorokLabel_) {
         detailKorokLabel_->setText(loaded ? std::to_string(detail.korokDone) + " / " + std::to_string(detail.korokTotal)
-                                           : "--");
+                                          : "--");
     }
     if (detailShrineLabel_) {
         detailShrineLabel_->setText(
@@ -466,17 +476,12 @@ void PickerActivity::updateDetailPanel(size_t index) {
     }
 }
 
-brls::Box* PickerActivity::makeSlotRow(const totk::SaveSlotInfo& slot, size_t index) {
-    // Compact row: small thumbnail + slot number/date/save-type, sized for
-    // the narrower list column next to the detail panel (see
-    // createContentView). Location name moved to the detail panel only —
-    // not shown per-row anymore.
+brls::Box* PickerActivity::makeSlotRow(const totk::SaveSlotInfo& slot) {
     constexpr float kRowHeight = 64.0f;
     constexpr float kThumbWidth = 96.0f;
 
     auto* card = new brls::Box();
     card->setAxis(brls::Axis::ROW);
-    // Explicit pixel width, not percentage — see kSlotListWidth's comment.
     card->setWidth(kSlotListWidth);
     card->setAlignSelf(brls::AlignSelf::FLEX_START);
     card->setHeight(kRowHeight);
@@ -485,8 +490,7 @@ brls::Box* PickerActivity::makeSlotRow(const totk::SaveSlotInfo& slot, size_t in
     card->setFocusable(true);
     card->setCornerRadius(6.0f);
     card->setClipsToBounds(true);
-    // Fallback tint if there's no caption thumbnail to show — matches the
-    // near-invisible tile tint used everywhere else in the app.
+    // Shown when the slot has no thumbnail.
     card->setBackgroundColor(nvgRGBA(255, 255, 255, 12));
 
     auto* thumbBox = new brls::Box();
@@ -501,11 +505,7 @@ brls::Box* PickerActivity::makeSlotRow(const totk::SaveSlotInfo& slot, size_t in
         auto* image = new brls::Image();
         image->setFocusable(false);
         image->setScalingType(brls::ImageScalingType::FILL);
-        // Explicit pixel size, not percentage — brls::Image installs a custom
-        // Yoga measure function (image.cpp's imageMeasureFunc) that recomputes
-        // size from the loaded texture once invalidateImageBounds() runs
-        // (after the deferred JPEG decode finishes), and that recompute
-        // doesn't respect percentage width/height the way a plain Box does.
+        // In pixels: brls::Image replaces a percentage size with the texture's own once it loads.
         image->setWidth(kThumbWidth);
         image->setHeight(kRowHeight);
         thumbBox->addView(image);
@@ -543,19 +543,15 @@ brls::Box* PickerActivity::makeSlotRow(const totk::SaveSlotInfo& slot, size_t in
 
     card->addView(textColumn);
 
-    (void)index;
-
     card->registerAction("Open", brls::BUTTON_A, [slot](brls::View*) {
         const std::string path = slot.progressPath;
         TOTK_LOG("editor: slot pick slot_%d path=%s", slot.slotIndex, path.c_str());
         brls::Application::blockInputs(true);
 
-        // Deferred to the next frame so the load runs at a safe point on the main
-        // thread; the async task loop has no exception handling and a small stack.
+        // Load on the main thread, next frame. Background tasks have a small stack and don't catch
+        // exceptions.
         brls::sync([path]() {
-            TOTK_STAGE("editor.load.begin");
             const bool loaded = AppState::instance().editor().loadProgress(path);
-            TOTK_STAGE("editor.load.done ok=%d", loaded ? 1 : 0);
 
             brls::Application::unblockInputs();
 
@@ -566,9 +562,10 @@ brls::Box* PickerActivity::makeSlotRow(const totk::SaveSlotInfo& slot, size_t in
             }
 
             AppState::instance().setCurrentSavePath(path);
+            AppState::instance().editor().markUnchanged();
 
-            if (!preloadWeaponsAtlasSheet()) {
-                brls::Application::notify("Atlas not ready");
+            if (!IconAtlas::instance().load()) {
+                brls::Application::notify("Failed to load the item icons");
                 return;
             }
 
@@ -581,8 +578,8 @@ brls::Box* PickerActivity::makeSlotRow(const totk::SaveSlotInfo& slot, size_t in
     return card;
 }
 
-void PickerActivity::deferLoadThumbnails(size_t index) {
-    if (index >= pendingThumbnails_.size()) return;
+void PickerActivity::deferLoadThumbnails(size_t index, uint32_t generation) {
+    if (generation != listGeneration_ || index >= pendingThumbnails_.size()) return;
 
     const PendingThumbnail& pending = pendingThumbnails_[index];
     if (pending.image && !pending.captionPath.empty()) {
@@ -593,35 +590,20 @@ void PickerActivity::deferLoadThumbnails(size_t index) {
         }
     }
 
-    // One JPEG decode per frame (via brls::sync recursion), same pacing as the
-    // pre-atlas reference's slot thumbnails (source/activity/activities.cpp) —
-    // decoding all of them synchronously in one frame would stall the picker
-    // on first open.
+    // One image per frame keeps the list responsive while it fills.
     const size_t next = index + 1;
     if (next < pendingThumbnails_.size()) {
-        brls::sync([this, next]() { deferLoadThumbnails(next); });
+        brls::sync([this, next, generation]() { deferLoadThumbnails(next, generation); });
     }
-}
-
-brls::View* PickerActivity::firstSlotRow() {
-    if (!slotList_) return nullptr;
-    for (brls::View* child : slotList_->getChildren()) {
-        if (child->isFocusable()) return child;
-    }
-    return nullptr;
 }
 
 void PickerActivity::onContentAvailable() {
+    AppState::instance().preloadSaveSlots();
     populateSlots();
-    brls::sync([this]() {
-        if (brls::View* focus = firstSlotRow()) {
-            brls::Application::giveFocus(focus);
-        }
-    });
+    brls::sync([this]() { brls::Application::giveFocus(sourceRow_); });
 }
 
 void PickerActivity::onResume() {
-    TOTK_STAGE("editor.picker.resumed");
     if (!focusSubscribed_ && !slotRows_.empty()) {
         focusSubscribed_ = true;
         focusSubscription_ = brls::Application::getGlobalFocusChangeEvent()->subscribe([this](brls::View* view) {
@@ -634,30 +616,24 @@ void PickerActivity::onResume() {
         });
     }
 
-    // Force a re-read of whatever slot is currently shown: returning here
-    // from Stats/Weapons after editing and saving the open slot wouldn't
-    // otherwise refresh the detail panel, since updateDetailPanel's cache
-    // only refetches on an actual focus change, and the focused row is
-    // usually unchanged across a round trip. Recompute that slot's cache
-    // entry too, not just re-display it — the cache is what's stale here,
-    // not just the on-screen labels.
-    //
-    // Deferred, and re-checked against the activity stack before running:
-    // Borealis's popActivity() (see application.cpp) always calls onResume()
-    // on whatever activity sits beneath the one being popped, even when our
-    // own L/R tab-switch handler (tab_order.cpp) immediately pushes the next
-    // tab's activity right back on top in the same synchronous callback. That
-    // makes the picker "resume" for a single invisible instant on *every* tab
-    // switch, not just genuine returns to the picker screen — and without
-    // this guard, each of those phantom resumes paid for a full progress.sav
-    // re-parse plus a full completion-hash rescan, which showed up as a
-    // ~300-500ms stall on every L/R press. Waiting a frame and checking
-    // whether the picker is still on top lets a real return (Back button,
-    // nothing pushed after) refresh normally, while a mid-switch flash skips
-    // the recompute entirely.
+    // A different user or folder was chosen. Rebuild next frame, because popActivity() is about to
+    // restore the focus to one of the current rows.
+    if (shownSourceRevision_ != AppState::instance().saveSourceRevision()) {
+        brls::sync([this]() {
+            if (shownSourceRevision_ == AppState::instance().saveSourceRevision()) return;
+            populateSlots();
+            brls::Application::giveFocus(slotRows_.empty() ? sourceRow_ : slotRows_.front());
+        });
+        return;
+    }
+
+    // Read the shown slot again, since it may have been edited. Next frame, and only if this screen
+    // is still on top, because reading a save takes a noticeable moment.
     if (detailLoadedIndex_ != static_cast<size_t>(-1)) {
         const size_t shown = detailLoadedIndex_;
-        brls::sync([this, shown]() {
+        const uint32_t generation = listGeneration_;
+        brls::sync([this, shown, generation]() {
+            if (generation != listGeneration_) return;
             const auto stack = brls::Application::getActivitiesStack();
             if (stack.empty() || stack.back() != this) return;
             detailLoadedIndex_ = static_cast<size_t>(-1);
@@ -668,9 +644,7 @@ void PickerActivity::onResume() {
 }
 
 void PickerActivity::willDisappear(bool resetState) {
-    // Unsubscribe before any teardown starts — see TabHostActivity's
-    // matching comment (destroying a focused row can re-fire this same
-    // global event mid-teardown otherwise).
+    // Unsubscribe before teardown, as in TabHostActivity.
     if (focusSubscribed_) {
         brls::Application::getGlobalFocusChangeEvent()->unsubscribe(focusSubscription_);
         focusSubscribed_ = false;

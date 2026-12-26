@@ -4,7 +4,7 @@
 
 namespace totk::ui {
 
-// One wisp simulation for the entire app session (no reset on activity navigation).
+// One animation shared by every screen, so it doesn't restart between them.
 class ZonaiWispSession {
 public:
     static ZonaiWispSession& instance();

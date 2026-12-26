@@ -11,7 +11,7 @@ namespace {
 
 constexpr float kCardWidth = 380.0f;
 constexpr float kThumbWidth = 360.0f;
-constexpr float kThumbHeight = 203.0f;  // ~16:9, matches the console's own 320x180 Draft icons
+constexpr float kThumbHeight = 203.0f;  // about 16:9, like the game's own thumbnails
 constexpr float kCardMargin = 8.0f;
 constexpr float kCardPadding = 10.0f;
 constexpr float kCardCornerRadius = 8.0f;
@@ -19,7 +19,7 @@ constexpr float kCardCornerRadius = 8.0f;
 }  // namespace
 
 void buildAutobuildCardGrid(brls::Box* content, int columns, const std::vector<AutobuildCardSpec>& cards,
-                             std::vector<brls::Image*>* outThumbs) {
+                            std::vector<brls::Image*>* outThumbs) {
     if (!content || columns <= 0) return;
 
     for (size_t i = 0; i < cards.size(); ++i) {
@@ -52,8 +52,7 @@ void buildAutobuildCardGrid(brls::Box* content, int columns, const std::vector<A
         thumb->setCornerRadius(kCardCornerRadius * 0.6f);
         thumb->setMarginBottom(8);
         card->addView(thumb);
-        // Blank tile (not skipped) when there's nothing to show, so every
-        // card in the row stays the same height/alignment.
+        // Added even without a picture, so all cards line up.
         if (spec.loadIcon) spec.loadIcon(thumb);
         if (outThumbs) outThumbs->push_back(thumb);
 
@@ -73,7 +72,12 @@ void buildAutobuildCardGrid(brls::Box* content, int columns, const std::vector<A
         if (spec.onSelect) {
             auto onSelect = spec.onSelect;
             card->registerAction(
-                "Select", brls::BUTTON_A, [onSelect](brls::View*) { onSelect(); return true; }, false, true);
+                "Select", brls::BUTTON_A,
+                [onSelect](brls::View*) {
+                    onSelect();
+                    return true;
+                },
+                false, true);
             card->addGestureRecognizer(new brls::TapGestureRecognizer(card));
         }
 
@@ -93,17 +97,16 @@ void applyChunk(std::vector<brls::Image*> thumbs, std::vector<std::function<bool
     }
 
     if (end < thumbs.size()) {
-        brls::sync([thumbs, loaders, stillValid, perFrame, end]() {
-            applyChunk(thumbs, loaders, stillValid, perFrame, end);
-        });
+        brls::sync(
+            [thumbs, loaders, stillValid, perFrame, end]() { applyChunk(thumbs, loaders, stillValid, perFrame, end); });
     }
 }
 
 }  // namespace
 
 void applyAutobuildIconsStaggered(std::vector<brls::Image*> thumbs,
-                                   std::vector<std::function<bool(brls::Image*)>> loaders,
-                                   std::function<bool()> stillValid, int perFrame) {
+                                  std::vector<std::function<bool(brls::Image*)>> loaders,
+                                  std::function<bool()> stillValid, int perFrame) {
     applyChunk(std::move(thumbs), std::move(loaders), std::move(stillValid), perFrame, 0);
 }
 

@@ -23,11 +23,8 @@ public:
     std::string displayNameForArmor(const std::string& id) const;
     std::string categoryForId(const std::string& id) const;
     std::vector<std::string> iconPathCandidatesForId(const std::string& id, uint32_t dyeColor = 0) const;
-    std::string iconPath(const std::string& category, const std::string& id, uint32_t dyeColor = 0,
-                         uint32_t effect = 0) const;
     std::vector<std::string> iconPathCandidates(const std::string& category, const std::string& id,
                                                 uint32_t dyeColor = 0, uint32_t effect = 0) const;
-    bool hasPickerIcon(const std::string& category, const std::string& id) const;
 
 private:
     ItemDatabase() = default;

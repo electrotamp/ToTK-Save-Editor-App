@@ -17,10 +17,6 @@ float readF32(const std::vector<uint8_t>& bytes, size_t offset) {
     return value;
 }
 
-void writeF32(std::vector<uint8_t>& bytes, size_t offset, float value) {
-    std::memcpy(bytes.data() + offset, &value, sizeof(float));
-}
-
 }  // namespace
 
 bool parseAutobuilderCai(const std::vector<uint8_t>& bytes, AutobuilderCai& out, std::string& error) {
@@ -52,21 +48,6 @@ bool parseAutobuilderCai(const std::vector<uint8_t>& bytes, AutobuilderCai& out,
 
     error.clear();
     return true;
-}
-
-std::vector<uint8_t> exportAutobuilderCai(const AutobuilderCai& blueprint) {
-    std::vector<uint8_t> bytes(AutobuilderCai::kEditorSize, 0);
-    const size_t copySize = std::min(blueprint.combinedActorInfo.size(), AutobuilderCai::kCaiSize);
-    std::memcpy(bytes.data(), blueprint.combinedActorInfo.data(), copySize);
-
-    writeF32(bytes, AutobuilderCai::kCaiSize + 0, blueprint.cameraPos.x);
-    writeF32(bytes, AutobuilderCai::kCaiSize + 4, blueprint.cameraPos.y);
-    writeF32(bytes, AutobuilderCai::kCaiSize + 8, blueprint.cameraPos.z);
-    writeF32(bytes, AutobuilderCai::kCaiSize + 12, blueprint.cameraAt.x);
-    writeF32(bytes, AutobuilderCai::kCaiSize + 16, blueprint.cameraAt.y);
-    writeF32(bytes, AutobuilderCai::kCaiSize + 20, blueprint.cameraAt.z);
-
-    return bytes;
 }
 
 }  // namespace totk

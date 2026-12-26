@@ -1,33 +1,33 @@
 # Attribution
 
-This Switch homebrew port is based on the community TotK save editor work. Please keep these credits visible in the app and in documentation.
+This Switch homebrew port is based on the community ToTK save editor work. Please keep these credits visible in the app and in documentation.
 
 ## Primary reference
 
-- **Marc Robledo** — [savegame-editors / zelda-totk](https://github.com/marcrobledo/savegame-editors/tree/master/zelda-totk)
+- **Marc Robledo**: [savegame-editors / zelda-totk](https://github.com/marcrobledo/savegame-editors/tree/master/zelda-totk)
   - Save parsing/writing logic
   - Web UI design reference
-  - Item icon PNGs and TotK UI SVG assets
-  - `zelda-totk.hashes.csv` master variable database
+  - Item icon PNGs and UI assets
+  - Variable hashes
 
 ## Research & data contributors (from the reference editor)
 
 - Echocolat, Exincracci, HylianLZ, Karlos007, ApacheThunder
 - MacSpazzy (credited as "SuperSpazzy" / "McSpazzy" in different reference-editor source
-  comments — hash crack, research, and the original Autobuilder blueprint viewer/editor),
+  comments; hash crack, research, and the original Autobuilder blueprint viewer/editor),
   MrCheeze, Phil, savage13
 - xiyuesaves (filterable item dropdown in web editor)
 - JonJaded, Ozymandias07 (horse data, alongside Karlos007)
 
 ## Community build database
 
-- **HyruleWorks** — [hyruleworks.com](https://www.hyruleworks.com/) — community database of
+- **HyruleWorks**: [hyruleworks.com](https://www.hyruleworks.com/): community database of
   Autobuild blueprints; the reference web editor links out to it, and this app's Autobuild
   browser imports directly from its catalog.
 
 ## Location name data
 
-- **zeldamods** — [objmap-totk](https://github.com/zeldamods/objmap-totk) / [objmap-totk.zeldamods.org](https://objmap-totk.zeldamods.org)
+- **zeldamods**: [objmap-totk](https://github.com/zeldamods/objmap-totk) / [objmap-totk.zeldamods.org](https://objmap-totk.zeldamods.org)
   - `resources/data/location_names.json` is built from that project's extracted
     `text/StaticMsg/LocationMarker.json` and `text/StaticMsg/Dungeon.json` game
     message-archive dumps (the game's own internal id -> display name text),
@@ -35,9 +35,9 @@ This Switch homebrew port is based on the community TotK save editor work. Pleas
 
 ## Third-party libraries
 
-- **Borealis** — [xfangfang/borealis](https://github.com/xfangfang/borealis) / [natinusala/borealis](https://github.com/natinusala/borealis)
-- **devkitPro / libnx** — Nintendo Switch homebrew toolchain
+- **Borealis**: [xfangfang/borealis](https://github.com/xfangfang/borealis) / [natinusala/borealis](https://github.com/natinusala/borealis)
+- **devkitPro / libnx**: Nintendo Switch homebrew toolchain
 
 ## Asset usage
 
-Item icons in `resources/assets/item_icons/` are copied from the reference editor for visual parity. Do not redistribute those assets separately without respecting the original license in `reference/savegame-editors/`.
+Item icons in `resources/assets/item_icons/` are from the reference editor. Do not redistribute those assets separately without respecting the original license.

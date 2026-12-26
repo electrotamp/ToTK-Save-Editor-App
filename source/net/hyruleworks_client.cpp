@@ -10,34 +10,18 @@ namespace totk::net {
 namespace {
 
 constexpr const char* kBaseUrl = "https://www.hyruleworks.com";
-// The site's own public image and blueprint-file CloudFront distributions —
-// both confirmed live 2026-08-17 by downloading a real build's <img srcSet>
-// and "Download (.cai)" href straight from its detail page. The raw S3
-// buckets behind them (hyruleworks.s3.*.amazonaws.com and
-// hyruleworks-files.s3.*.amazonaws.com) return 403 AccessDenied directly —
-// only these CDN hosts are actually public.
+// The storage buckets behind these hosts refuse direct requests.
 constexpr const char* kImageCdnHost = "https://d1r4ymb1he24h1.cloudfront.net";
 constexpr const char* kBlueprintCdnHost = "https://d2fvvq21pbg82w.cloudfront.net";
 constexpr const char* kImageBucketMarker = "hyruleworks.s3.us-east-2.amazonaws.com";
 constexpr const char* kBlueprintBucketMarker = "hyruleworks-files.s3.us-east-2.amazonaws.com";
 
-// The listing/detail pages are server-rendered Next.js apps that embed their
-// data as an escaped JSON blob inside a streamed RSC payload (`self.__next_f
-// .push(...)`), not as plain HTML card markup — there's no clean DOM to
-// select against. Every field of interest still appears as a literal
-// `\"key\":\"value\"` (or `\"key\":123` / `\"key\":[...]`) run in the raw
-// response bytes, confirmed by hex-inspecting real responses on 2026-08-17,
-// so a small purpose-built scanner over that escaped form is more robust
-// here than trying to walk the surrounding HTML/JS as a tree. If HyruleWorks
-// changes its data-embedding shape this whole file needs revisiting — kept
-// isolated here for exactly that reason.
+// The site puts its data in the page as escaped JSON inside a script, with every field written as
+// \"key\":\"value\". Reading those directly is simpler than parsing the page.
 
-// Finds `\"<key>\":\"` and returns the decoded value up to the next
-// unescaped `\"` terminator. `\n`/`\t`/`\\`/`\/` are unescaped; any other
-// `\X` sequence is passed through as literal X (best-effort — good enough for
-// titles/descriptions/usernames, which is all this is used for).
+// Returns the decoded value of a string field. Unknown escapes are kept as the plain letter.
 bool extractStringField(const std::string& text, const std::string& key, size_t searchFrom, std::string& outValue,
-                         size_t& outAfterPos) {
+                        size_t& outAfterPos) {
     const std::string token = "\\\"" + key + "\\\":\\\"";
     const size_t pos = text.find(token, searchFrom);
     if (pos == std::string::npos) return false;
@@ -54,11 +38,21 @@ bool extractStringField(const std::string& text, const std::string& key, size_t 
                 return true;
             }
             switch (next) {
-                case 'n': value.push_back('\n'); break;
-                case 't': value.push_back('\t'); break;
-                case '\\': value.push_back('\\'); break;
-                case '/': value.push_back('/'); break;
-                default: value.push_back(next); break;
+                case 'n':
+                    value.push_back('\n');
+                    break;
+                case 't':
+                    value.push_back('\t');
+                    break;
+                case '\\':
+                    value.push_back('\\');
+                    break;
+                case '/':
+                    value.push_back('/');
+                    break;
+                default:
+                    value.push_back(next);
+                    break;
             }
             i += 2;
             continue;
@@ -66,11 +60,11 @@ bool extractStringField(const std::string& text, const std::string& key, size_t 
         value.push_back(text[i]);
         ++i;
     }
-    return false;  // ran off the end without a terminator — malformed/truncated
+    return false;  // cut off before the closing quote
 }
 
 bool extractIntField(const std::string& text, const std::string& key, size_t searchFrom, int& outValue,
-                      size_t& outAfterPos) {
+                     size_t& outAfterPos) {
     const std::string token = "\\\"" + key + "\\\":";
     const size_t pos = text.find(token, searchFrom);
     if (pos == std::string::npos) return false;
@@ -94,10 +88,9 @@ bool extractIntField(const std::string& text, const std::string& key, size_t sea
     return true;
 }
 
-// Extracts a `\"key\":[\"a\",\"b\"]` string array. Values are assumed not to
-// contain `]` (true for the URL/tag-name arrays this is used on).
+// Reads a string array field. Its values must not contain a closing bracket.
 bool extractStringArrayField(const std::string& text, const std::string& key, size_t searchFrom,
-                              std::vector<std::string>& outValues, size_t& outAfterPos) {
+                             std::vector<std::string>& outValues, size_t& outAfterPos) {
     const std::string token = "\\\"" + key + "\\\":[";
     const size_t pos = text.find(token, searchFrom);
     if (pos == std::string::npos) return false;
@@ -120,9 +113,7 @@ bool extractStringArrayField(const std::string& text, const std::string& key, si
     return true;
 }
 
-// Bounds how far a per-card field search is allowed to look ahead of the
-// card's `\"creator\":{` anchor, so a field missing on one card can't
-// accidentally pick up the next card's value.
+// How far to look for a card's fields, so a missing one isn't taken from the next card.
 constexpr size_t kCardFieldWindow = 3000;
 
 void parseCatalogCards(const std::string& text, std::vector<HyruleWorksBuildSummary>& outBuilds) {
@@ -131,9 +122,7 @@ void parseCatalogCards(const std::string& text, std::vector<HyruleWorksBuildSumm
         const size_t creatorTag = text.find("\\\"creator\\\":{", searchPos);
         if (creatorTag == std::string::npos) break;
 
-        // The card's own id sits immediately before its creator object:
-        // `\"id\":379,\"creator\":{...`. rfind bounded to a small lookback
-        // window so we don't grab a stray "id" from an unrelated object.
+        // A card's id comes right before its creator.
         const size_t lookbackStart = creatorTag > 64 ? creatorTag - 64 : 0;
         const size_t idKeyPos = text.rfind("\\\"id\\\":", creatorTag);
         searchPos = creatorTag + 1;
@@ -159,48 +148,11 @@ void parseCatalogCards(const std::string& text, std::vector<HyruleWorksBuildSumm
     }
 }
 
-bool parseCatalogHasNextPage(const std::string& text, size_t parsedBuildCount) {
-    // HyruleWorks renders the pager as a plain HTML button. On the terminal
-    // page its Next button is still present but carries hidden="". Read that
-    // authoritative marker instead of guessing from the number of builds
-    // that remain after the app filters out entries without blueprints.
-    const size_t nextText = text.find(">Next<span");
-    if (nextText != std::string::npos) {
-        const size_t buttonStart = text.rfind("<button", nextText);
-        const size_t buttonEnd = buttonStart == std::string::npos ? std::string::npos : text.find('>', buttonStart);
-        if (buttonStart != std::string::npos && buttonEnd != std::string::npos && buttonEnd < nextText) {
-            const std::string buttonTag = text.substr(buttonStart, buttonEnd - buttonStart + 1);
-            return buttonTag.find("hidden") == std::string::npos &&
-                   buttonTag.find("disabled") == std::string::npos &&
-                   buttonTag.find("aria-disabled=\"true\"") == std::string::npos;
-        }
-    }
-
-    // Layout-change fallback: the currently documented site page size is 30.
-    return parsedBuildCount >= 30;
-}
-
-std::string urlEncode(const std::string& value) {
-    static const char* hex = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(value.size());
-    for (unsigned char c : value) {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
-            out.push_back(static_cast<char>(c));
-        } else {
-            out.push_back('%');
-            out.push_back(hex[c >> 4]);
-            out.push_back(hex[c & 0x0F]);
-        }
-    }
-    return out;
-}
-
 }  // namespace
 
 std::string hyruleWorksImageCdnUrl(const std::string& rawImageUrl, int width) {
     const size_t markerPos = rawImageUrl.find(kImageBucketMarker);
-    if (markerPos == std::string::npos) return rawImageUrl;  // already a CDN/unexpected URL — pass through
+    if (markerPos == std::string::npos) return rawImageUrl;  // not a storage address
 
     const size_t pathStart = markerPos + std::string(kImageBucketMarker).size();
     const std::string path = rawImageUrl.substr(pathStart);
@@ -218,14 +170,8 @@ std::string blueprintCdnUrl(const std::string& rawCaiUrl) {
 
 }  // namespace
 
-bool fetchHyruleWorksCatalogPage(int page, const std::string& searchQuery,
-                                  std::vector<HyruleWorksBuildSummary>& outBuilds, bool& outHasNextPage,
-                                  std::string& error) {
-    outHasNextPage = false;
-    std::string url = std::string(kBaseUrl) + "/?page=" + std::to_string(page);
-    if (!searchQuery.empty()) url += "&name=" + urlEncode(searchQuery);
-
-    const HttpResponse response = HttpClient::get(url);
+bool fetchHyruleWorksLatestBuilds(std::vector<HyruleWorksBuildSummary>& outBuilds, std::string& error) {
+    const HttpResponse response = HttpClient::get(std::string(kBaseUrl) + "/");
     if (!response.success) {
         error = response.error.empty() ? "Failed to reach HyruleWorks." : response.error;
         return false;
@@ -233,26 +179,22 @@ bool fetchHyruleWorksCatalogPage(int page, const std::string& searchQuery,
 
     const std::string text(response.body.begin(), response.body.end());
     parseCatalogCards(text, outBuilds);
-    outHasNextPage = parseCatalogHasNextPage(text, outBuilds.size());
     if (outBuilds.empty()) {
-        error = "No builds found.";
+        // The home page always lists builds, so none means the page can't be read.
+        TOTK_LOG("hyruleworks: no builds parsed from home page bytes=%zu", text.size());
+        error = "HyruleWorks is online, but its page has changed and the builds can't be read.";
+        return false;
     }
     return true;
 }
 
-bool fetchHyruleWorksBuildDetail(int buildId, HyruleWorksBuildDetail& outDetail, std::string& error) {
-    const std::string url = std::string(kBaseUrl) + "/builds/" + std::to_string(buildId);
-    const HttpResponse response = HttpClient::get(url);
-    if (!response.success) {
-        error = response.error.empty() ? "Failed to reach HyruleWorks." : response.error;
-        return false;
-    }
+namespace {
 
+bool parseBuildDetail(const HttpResponse& response, int buildId, HyruleWorksBuildDetail& outDetail,
+                      std::string& error) {
     const std::string text(response.body.begin(), response.body.end());
-    // Anchor on the build's own `\"creator\":{...}` object, same as the
-    // catalog cards — unlike "name"/"description", which also appear as
-    // unrelated `<meta name="...">` JSON well before the real build data,
-    // this occurs exactly once per detail page (confirmed live 2026-08-17).
+    // Only the build's own data has a creator; "name" and "description" also appear in the page's
+    // metadata.
     const size_t creatorTag = text.find("\\\"creator\\\":{");
     if (creatorTag == std::string::npos) {
         error = "Could not read build details (page layout may have changed).";
@@ -274,6 +216,60 @@ bool fetchHyruleWorksBuildDetail(int buildId, HyruleWorksBuildDetail& outDetail,
         return false;
     }
     error.clear();
+    return true;
+}
+
+}  // namespace
+
+bool fetchHyruleWorksBuildDetail(int buildId, HyruleWorksBuildDetail& outDetail, std::string& error) {
+    const std::string url = std::string(kBaseUrl) + "/builds/" + std::to_string(buildId);
+    const HttpResponse response = HttpClient::get(url);
+    if (!response.success) {
+        error = response.error.empty() ? "Failed to reach HyruleWorks." : response.error;
+        return false;
+    }
+
+    return parseBuildDetail(response, buildId, outDetail, error);
+}
+
+bool fetchHyruleWorksOlderBuilds(int& below, std::vector<HyruleWorksBuildSummary>& outBuilds, std::string& error) {
+    constexpr int kBatch = 20;
+    constexpr int kMaxBatches = 4;
+    constexpr int kEnoughImportable = 9;
+
+    int importable = 0;
+    for (int batch = 0; batch < kMaxBatches && below > 1 && importable < kEnoughImportable; ++batch) {
+        std::vector<int> ids;
+        std::vector<std::string> urls;
+        for (int id = below - 1; id > 0 && static_cast<int>(ids.size()) < kBatch; --id) {
+            ids.push_back(id);
+            urls.push_back(std::string(kBaseUrl) + "/builds/" + std::to_string(id));
+        }
+
+        bool reached = false;
+        const std::vector<HttpResponse> responses = HttpClient::getMany(urls);
+        for (size_t i = 0; i < ids.size(); ++i) {
+            const HttpResponse& response = responses[i];
+            if (response.success || response.statusCode == 404) reached = true;
+            if (!response.success) {
+                if (response.statusCode != 404) error = response.error;
+                continue;
+            }
+            HyruleWorksBuildDetail detail;
+            std::string parseError;
+            if (!parseBuildDetail(response, ids[i], detail, parseError)) continue;
+            if (!detail.caiFileUrl.empty()) ++importable;
+            outBuilds.push_back(detail);
+        }
+        if (!reached) {
+            // Keep what earlier batches found; the next page continues from `below`.
+            if (!outBuilds.empty()) break;
+            if (error.empty()) error = "Failed to reach HyruleWorks.";
+            return false;
+        }
+        below = ids.back();
+    }
+    TOTK_LOG("hyruleworks: older builds now below=%d found=%zu importable=%d", below, outBuilds.size(), importable);
     return true;
 }
 

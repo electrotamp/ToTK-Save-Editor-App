@@ -1,64 +1,45 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace totk::net {
 
 struct UpdateInfo {
-    std::string version;      // e.g. "1.1.0" — leading 'v' stripped from the release tag
-    std::string downloadUrl;  // browser_download_url for totk_save_editor.nro
-    std::string releaseUrl;   // release's own html_url, for logging/reference
+    std::string version;  // such as "1.1.0"
+    std::string downloadUrl;
+    std::string sha256;  // GitHub's own hash of that file, lowercase hex
+    uint64_t size = 0;
 };
 
-// Current running build's version, from the APP_VERSION_STRING compile
-// definition (set in CMakeLists.txt from VERSION_MAJOR/MINOR/ALTER).
 std::string currentVersionString();
 
-// True if `latest` is a strictly newer major.minor.patch than `current`.
-// Missing/non-numeric components are treated as 0 — not a full semver
-// parser (no pre-release/build metadata), but this project only ever
-// publishes plain X.Y.Z tags.
+// Compares major.minor.patch. Missing or non-numeric parts count as 0.
 bool isNewerVersion(const std::string& latest, const std::string& current);
 
-// GET https://api.github.com/repos/electrotamp/ToTK-Save-Editor-App/releases/latest
-// Blocking network call — run off the UI thread via brls::async, same as
-// the rest of this app's networking (see net/http_client.hpp).
+// Reads GitHub's latest-release answer. Never throws.
+bool parseLatestRelease(const std::string& json, UpdateInfo& outInfo, std::string& error);
+
+// Blocks; run it with brls::async.
 bool fetchLatestRelease(UpdateInfo& outInfo, std::string& error);
 
-// Downloads the .nro asset from `info.downloadUrl` to a temp path next to
-// this app's own on-SD install path (sdmc:/switch/totk-save-editor/) —
-// totk_save_editor.nro.update. Does NOT touch the install path itself: on
-// real hardware, overwriting/renaming over the .nro that's currently the
-// running process can fail with a low-level I/O error (the file is still
-// "in use" from the loader's point of view), so installation is deferred —
-// see relaunchIntoUpdatedApp() / finalizePendingUpdate(). Blocking — run via
-// brls::async. Switch-only; always fails with an explanatory error off-Switch.
-bool downloadUpdate(const UpdateInfo& info, std::string& error);
+// Downloads an update on its own thread and checks it. Nothing that is in use
+// is touched: the checked file waits beside the app, and is swapped in when
+// the app exits (see platform/update_install.h).
+class UpdateDownload {
+public:
+    enum class State { Idle, Downloading, Checking, Ready, Failed, Cancelled };
 
-// Chain-loads the just-downloaded temp NRO (not the install path — see
-// downloadUpdate()) via libnx envSetNextLoad() and requests a clean app exit
-// (brls::Application::quit()) so main()'s normal shutdown path still runs
-// before hbloader picks up the next load. The temp file becomes the running
-// process on relaunch, which is what lets finalizePendingUpdate() safely
-// overwrite the (now idle) install path on that next startup. Returns false
-// (no-op) off-Switch, or when the current launch environment doesn't support
-// NextLoad — callers should fall back to telling the user to relaunch
-// manually in that case.
-bool relaunchIntoUpdatedApp();
+    static void begin(const UpdateInfo& info);  // no-op while one is running
+    static void cancel();
+    static State state();
+    static int percent();
+    static std::string error();
+    // Call before the app shuts networking down.
+    static void stopAndWait();
+};
 
-// Call once, early in main(), before anything else touches the install
-// path. If a downloaded-but-not-yet-installed update is sitting at the temp
-// path (see downloadUpdate()), moves it into place over the install path.
-// Safe to call unconditionally on every launch: a no-op when there's no
-// pending temp file, and if the move fails (e.g. this happens to be a normal
-// launch of the install-path NRO itself, which is still "in use"), it just
-// logs and leaves the temp file for the next opportunity rather than erroring.
-void finalizePendingUpdate();
-
-// Persisted "check for updates automatically on launch" preference —
-// sdmc:/switch/totk-save-editor/update_settings.json. Defaults to true.
-// Only gates the launch-time auto-check; a manual check (About tab) always
-// runs regardless of this setting.
+// Whether to check for updates at startup; on by default. Checking by hand always works.
 bool autoCheckEnabled();
 void setAutoCheckEnabled(bool enabled);
 

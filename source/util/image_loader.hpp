@@ -7,13 +7,9 @@
 
 namespace totk {
 
-bool loadRomfsImage(brls::Image* image, const std::string& relativePath);
-bool loadRomfsImageFirst(brls::Image* image, const std::vector<std::string>& relativePaths);
-
-// Returns false if bytes are missing, too large, not JPEG, or GPU decode fails.
 bool loadJpegFromMem(brls::Image* image, const std::vector<uint8_t>& jpegBytes);
 
-// Returns false if bytes are missing, too large, not PNG, or GPU decode fails.
+// Both return false if the picture is missing, too large, the wrong format or can't be decoded.
 bool loadPngFromMem(brls::Image* image, const std::vector<uint8_t>& pngBytes);
 
 }  // namespace totk

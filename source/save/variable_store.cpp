@@ -2,6 +2,7 @@
 
 #include "save/murmur_hash.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace totk {
@@ -9,7 +10,7 @@ namespace totk {
 VariableStore::VariableStore(MarcFile& file) : file_(file) {}
 
 void VariableStore::resetCache() {
-    cachedOffsets_.clear();
+    index_.clear();
 }
 
 size_t VariableStore::findHashTableEnd() {
@@ -22,16 +23,18 @@ size_t VariableStore::findHashTableEnd() {
     return 0;
 }
 
-size_t VariableStore::getHashOffset(uint32_t hash) {
-    if (const auto it = cachedOffsets_.find(hash); it != cachedOffsets_.end()) return it->second;
-
-    for (size_t i = 0x28; i < hashTableEnd_; i += 8) {
-        if (file_.readU32(i) == hash) {
-            const size_t offset = i + 4;
-            cachedOffsets_[hash] = offset;
-            return offset;
-        }
+size_t VariableStore::findHashOffset(uint32_t hash) {
+    indexAllHashes();
+    const size_t mask = index_.size() - 1;
+    for (size_t slot = (hash * 2654435769u) & mask; index_[slot] != 0; slot = (slot + 1) & mask) {
+        const size_t offset = 0x28 + static_cast<size_t>(index_[slot] - 1) * 8;
+        if (file_.readU32(offset) == hash) return offset + 4;
     }
+    return 0;
+}
+
+size_t VariableStore::getHashOffset(uint32_t hash) {
+    if (const size_t offset = findHashOffset(hash)) return offset;
     throw std::runtime_error("Hash not found: " + hashHex(hash));
 }
 
@@ -48,25 +51,27 @@ size_t VariableStore::resolveArrayPointer(const std::string& hashText) {
 }
 
 std::optional<size_t> VariableStore::tryGetHashOffset(uint32_t hash) {
-    try {
-        return getHashOffset(hash);
-    } catch (...) {
-        return std::nullopt;
-    }
+    if (const size_t offset = findHashOffset(hash)) return offset;
+    return std::nullopt;
 }
 
 void VariableStore::indexAllHashes() {
-    if (fullyIndexed_) return;
-    fullyIndexed_ = true;
-    for (size_t i = 0x28; i < hashTableEnd_; i += 8) {
-        const uint32_t hash = file_.readU32(i);
-        if (hash == 0) continue;
-        cachedOffsets_.emplace(hash, i + 4);
+    if (!index_.empty()) return;
+    const size_t end = std::min(hashTableEnd_, file_.size());
+    const size_t entries = end > 0x28 ? (end - 0x28 + 7) / 8 : 0;
+    size_t capacity = 16;
+    while (capacity < entries * 2) capacity *= 2;
+    index_.assign(capacity, 0);
+    const size_t mask = capacity - 1;
+    for (size_t entry = 0; entry < entries; ++entry) {
+        const uint32_t hash = file_.readU32(0x28 + entry * 8);
+        size_t slot = (hash * 2654435769u) & mask;
+        // The first entry wins if a hash is listed twice.
+        while (index_[slot] != 0 && file_.readU32(0x28 + static_cast<size_t>(index_[slot] - 1) * 8) != hash) {
+            slot = (slot + 1) & mask;
+        }
+        if (index_[slot] == 0) index_[slot] = static_cast<uint32_t>(entry + 1);
     }
-}
-
-bool VariableStore::readBool(size_t offset) const {
-    return file_.readU32(offset) != 0;
 }
 
 int32_t VariableStore::readInt(size_t offset) const {
@@ -79,10 +84,6 @@ uint32_t VariableStore::readUInt(size_t offset) const {
 
 float VariableStore::readFloat(size_t offset) const {
     return file_.readF32(offset);
-}
-
-Vec2 VariableStore::readVector2(size_t offset) const {
-    return {file_.readF32(offset), file_.readF32(offset + 4)};
 }
 
 Vec3 VariableStore::readVector3(size_t offset) const {
@@ -106,10 +107,6 @@ std::string VariableStore::readWString16(size_t offset) const {
     return file_.readWString16(offset, 0x10);
 }
 
-void VariableStore::writeBool(size_t offset, bool value) {
-    file_.writeU32(offset, value ? 1u : 0u);
-}
-
 void VariableStore::writeInt(size_t offset, int32_t value) {
     file_.writeS32(offset, value);
 }
@@ -120,11 +117,6 @@ void VariableStore::writeUInt(size_t offset, uint32_t value) {
 
 void VariableStore::writeFloat(size_t offset, float value) {
     file_.writeF32(offset, value);
-}
-
-void VariableStore::writeVector2(size_t offset, const Vec2& value) {
-    file_.writeF32(offset, value.x);
-    file_.writeF32(offset + 4, value.y);
 }
 
 void VariableStore::writeVector3(size_t offset, const Vec3& value) {
@@ -168,8 +160,10 @@ void VariableStore::writeBoolArrayBit(size_t arrayOffset, size_t index, bool val
     const size_t byteOffset = arrayOffset + (index / 8);
     uint8_t byte = file_.readU8(byteOffset);
     const uint8_t bitMask = static_cast<uint8_t>(1 << (index % 8));
-    if (value) byte |= bitMask;
-    else byte &= static_cast<uint8_t>(~bitMask);
+    if (value)
+        byte |= bitMask;
+    else
+        byte &= static_cast<uint8_t>(~bitMask);
     file_.writeU8(byteOffset, byte);
 }
 

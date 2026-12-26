@@ -15,15 +15,8 @@
 
 namespace totk {
 
-// One entry per real in-game Favorites button (0-7 — the game only ever
-// shows 8, confirmed by the user against real hardware 2026-08-19).
-// `favoriteIndex` is this app's own display ordinal, NOT written to the save.
-// Favorites are presented in AutoBuilder.Draft.Content.Index order (0 is
-// newest). Controlled save/cache pairs confirmed Index is the relative age
-// inside TotK's 30-entry history ring, not the cache filename itself.
-// `draftPosition` is the index into autobuilderSlots()/the raw
-// Index/CombinedActorInfo/CameraPos/CameraAt arrays currently holding this
-// favorite, valid only when `occupied` is true.
+// One of the game's Favorites buttons, newest first. `favoriteIndex` is only this app's position;
+// `draftPosition` is the record's place in autobuilderSlots() and is valid only when `occupied`.
 struct AutobuilderFavoriteSlot {
     int favoriteIndex = -1;
     bool occupied = false;
@@ -39,6 +32,9 @@ struct GameVersion {
 
 struct SaveSlotInfo {
     int slotIndex = -1;
+    // The Switch 2 Edition keeps a second save file in a "01/" subfolder with its own slot_00 to
+    // slot_05. 1 is the ordinary one, 2 the one under "01/".
+    int saveFile = 1;
     std::string captionPath;
     std::string progressPath;
     std::string dateLabel;
@@ -47,7 +43,7 @@ struct SaveSlotInfo {
     bool autosave = false;
     bool hasCaption = false;
     std::vector<uint8_t> thumbnailJpeg;
-    std::string locationName;  // best-effort display text; empty if unavailable
+    std::string locationName;  // empty if unknown
 };
 
 struct PlayerStats {
@@ -79,11 +75,20 @@ public:
     bool saveProgress(const std::string& path);
     bool isLoaded() const { return loaded_; }
 
+    // Forgets the open save. Every user's save mounts at the same totk:/ path, so call this whenever
+    // the source changes, or one user's data could overwrite another's.
+    void unload();
+
+    // Change tracking for "save or discard?". markUnchanged() sets the baseline after loading, and
+    // saveProgress() moves it. It compares what would be written, so undoing an edit by hand counts
+    // as no change.
+    void markUnchanged();
+    bool hasUnsavedChanges();
+
     const PlayerStats& stats() const { return stats_; }
     PlayerStats& stats() { return stats_; }
 
     std::string gameVersion() const { return gameVersion_; }
-    bool isGameMod() const { return gameMod_; }
 
     std::map<std::string, std::vector<EquipmentItem>>& equipment() { return equipment_; }
     std::map<std::string, std::vector<StackItem>>& stackItems() { return stackItems_; }
@@ -96,50 +101,24 @@ public:
     void saveAllPouches();
     void saveAutobuilder();
 
-    // The real in-game Favorites cap — the game only ever shows 8 Favorites
-    // buttons (confirmed by the user against real hardware 2026-08-19).
-    // Structurally enforced by autobuilderFavoriteSlots() only ever
-    // returning this many entries — there is no separate counter to keep in
-    // sync.
+    // The game shows at most 8 Favorites.
     static constexpr int kMaxAutobuildFavorites = 8;
 
-    // The up-to-8 real in-game Favorites buttons, each reporting whether a
-    // draft position currently holds it, ordered by Index (newest first),
-    // matching the game's logical Autobuild ordering.
-    // UI slot pickers should present these, not raw autobuilderSlots()
-    // positions, and can never present more than kMaxAutobuildFavorites
-    // choices — that's what makes the 8-favorite cap structural rather than
-    // a separate check that could drift out of sync.
+    // The Favorites buttons as the game orders them, always kMaxAutobuildFavorites entries.
     std::vector<AutobuilderFavoriteSlot> autobuilderFavoriteSlots() const;
 
-    // Inserts `blueprint` as TotK inserts a normal newly-created history
-    // entry: overwrite the oldest unfavorited record, advance every younger
-    // Index by one, and make the inserted record Index 0. Older favorites
-    // remain protected. If the
-    // selected favorite is occupied its old record is unfavorited first;
-    // the new record becomes the selected replacement favorite. This keeps
-    // the Index permutation and cache-age association intact.
+    // Adds `blueprint` the way the game adds a new build: it replaces the oldest record that isn't a
+    // favorite, becomes Index 0, and moves the newer ones up by one. A favorite already in the
+    // chosen slot becomes an ordinary history entry.
     bool importAutobuilderFavorite(int favoriteIndex, const AutobuilderCai& blueprint, std::string& error,
-                                    size_t* outDraftPosition = nullptr);
-
-    // Inserts `blueprint` as the newest unfavorited History entry using the
-    // same proven ring transition. `historyDraftPosition` is retained for
-    // API compatibility and diagnostics; callers should pass -1 because a
-    // natural insertion always evicts Index 29 rather than an arbitrary
-    // physical array position.
-    bool importAutobuilderHistory(long historyDraftPosition, const AutobuilderCai& blueprint, std::string& error,
                                    size_t* outDraftPosition = nullptr);
 
-    bool restoreAllWeaponDecay();
-    bool restoreAllDurability(const std::string& category);
-    bool unlockAllCompletion(const std::string& category);
-    bool pinMissingLocations(const std::string& category, int limit);
+    // Adds `blueprint` as the newest history entry, in place of the oldest that isn't a favorite.
+    bool importAutobuilderHistory(const AutobuilderCai& blueprint, std::string& error,
+                                  size_t* outDraftPosition = nullptr);
+
     bool removeAllMapPins();
-    // Count of CompletismData::hashesFor(category) whose flag reads nonzero
-    // in this save. Indexes the whole hash table in one pass on first call
-    // (see VariableStore::indexAllHashes) rather than one lookup at a time —
-    // matters here since categories like koroks_hidden run into the
-    // hundreds of hashes.
+    // How many of CompletismData::hashesFor(category) are set in this save.
     int countCompletedHashes(const std::string& category) const;
 
     bool addEquipmentItem(const std::string& category, const std::string& id);
@@ -160,8 +139,19 @@ public:
     VariableStore& vars() { return *vars_; }
     MarcFile& file() { return file_; }
 
+    // Lists save file 1 and, when present, save file 2.
     static std::vector<SaveSlotInfo> scanSaveDirectory(const std::string& basePath);
-    static std::string defaultSaveRoot();
+
+    // True if basePath directly holds at least one slot of either save file.
+    static bool hasSaveSlots(const std::string& basePath);
+
+    // Describes one standalone progress.sav, using a caption.sav beside it if
+    // there is one.
+    static SaveSlotInfo describeSaveFile(const std::string& progressPath);
+
+    // Cheap header/size check for file browsing; loadProgress() still does
+    // the full validation.
+    static bool looksLikeProgressSave(const std::string& path);
 
 private:
     bool insertAutobuilderNewest(const AutobuilderCai& blueprint, bool favorite, std::string& error,
@@ -170,11 +160,7 @@ private:
         uint32_t hash;
         std::string name;
         bool isPointer;
-        // When true, resolveOffsets() tolerates this hash being absent from
-        // the save's own hash table instead of failing the whole load.
-        // Used for fields sourced from community hash lists that haven't
-        // been empirically confirmed present across every save/game
-        // version yet — see AutoBuilder.Draft.Content.IsFavorite.
+        // Lets a save load without this hash, for fields that not every game version has.
         bool optional = false;
     };
 
@@ -183,6 +169,11 @@ private:
     MarcFile file_;
     std::unique_ptr<VariableStore> vars_;
     bool loaded_ = false;
+
+    void applyEditsToFile();
+    uint64_t fileFingerprint() const;
+    bool trackingChanges_ = false;
+    uint64_t unchangedFingerprint_ = 0;
     bool gameMod_ = false;
     std::string gameVersion_;
     std::string loadedPath_;

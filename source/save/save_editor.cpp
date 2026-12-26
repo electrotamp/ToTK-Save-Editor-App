@@ -7,17 +7,14 @@
 
 #include "save/murmur_hash.hpp"
 #include "util/totk_log.hpp"
-#include "util/perf_trace.hpp"
-#include "util/debug_stage.hpp"
 
-#if defined(__SWITCH__)
 #include "platform/switch_save_mount.hpp"
 #include <unistd.h>
-#endif
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <iomanip>
 #include <sstream>
@@ -28,11 +25,7 @@ namespace fs = std::filesystem;
 namespace {
 
 bool pathExists(const std::string& path) {
-#if defined(__SWITCH__)
     return access(path.c_str(), F_OK) == 0;
-#else
-    return fs::exists(path);
-#endif
 }
 
 }  // namespace
@@ -69,38 +62,20 @@ const std::vector<SaveEditor::HashEntry> SaveEditor::kCoreHashes = {
 
 SaveEditor::SaveEditor() = default;
 
-std::string SaveEditor::defaultSaveRoot() {
-#if defined(__SWITCH__)
-    return {};
-#else
-    return "sdmc:/switch/totk-save-editor/saves";
-#endif
-}
-
 bool SaveEditor::loadProgress(const std::string& path) {
-    TOTK_PERF_SCOPE("save.loadProgress");
+    // Cleared first so a failed load never leaves the previous save marked as loaded.
+    loaded_ = false;
     try {
-        {
-            TOTK_PERF_SCOPE("save.loadFile");
-            if (!file_.loadFromFile(path)) return false;
-        }
+        if (!file_.loadFromFile(path)) return false;
         loadedPath_ = path;
         vars_ = std::make_unique<VariableStore>(file_);
         vars_->resetCache();
-        {
-            TOTK_PERF_SCOPE("save.validateAndIndex");
-            if (!validateAndIndex()) return false;
-        }
-        {
-            TOTK_PERF_SCOPE("save.reloadFromFile");
-            reloadFromFile();
-        }
+        if (!validateAndIndex()) return false;
+        reloadFromFile();
         loaded_ = true;
         return true;
     } catch (const std::exception& ex) {
-#if defined(__SWITCH__)
         std::fprintf(stderr, "SaveEditor::loadProgress failed: %s\n", ex.what());
-#endif
         loaded_ = false;
         loadedPath_.clear();
         vars_.reset();
@@ -108,26 +83,73 @@ bool SaveEditor::loadProgress(const std::string& path) {
     }
 }
 
+void SaveEditor::unload() {
+    loaded_ = false;
+    trackingChanges_ = false;
+    loadedPath_.clear();
+    vars_.reset();
+}
+
+void SaveEditor::applyEditsToFile() {
+    applyStatsToFile();
+    saveAllPouches();
+    saveAutobuilder();
+}
+
+uint64_t SaveEditor::fileFingerprint() const {
+    // FNV-1a over 8-byte words: a couple of milliseconds for a whole save.
+    uint64_t hash = 1469598103934665603ull;
+    const uint8_t* data = file_.data();
+    size_t i = 0;
+    for (; i + 8 <= file_.size(); i += 8) {
+        uint64_t word;
+        std::memcpy(&word, data + i, sizeof(word));
+        hash = (hash ^ word) * 1099511628211ull;
+    }
+    for (; i < file_.size(); ++i) hash = (hash ^ data[i]) * 1099511628211ull;
+    return hash;
+}
+
+void SaveEditor::markUnchanged() {
+    trackingChanges_ = false;
+    if (!loaded_) return;
+    try {
+        applyEditsToFile();
+        unchangedFingerprint_ = fileFingerprint();
+        trackingChanges_ = true;
+    } catch (const std::exception& ex) {
+        TOTK_LOG("markUnchanged failed: %s", ex.what());
+    }
+}
+
+bool SaveEditor::hasUnsavedChanges() {
+    if (!loaded_ || !trackingChanges_) return false;
+    try {
+        applyEditsToFile();
+        return fileFingerprint() != unchangedFingerprint_;
+    } catch (const std::exception& ex) {
+        TOTK_LOG("hasUnsavedChanges failed: %s", ex.what());
+        return true;  // better to ask than to lose edits silently
+    }
+}
+
 bool SaveEditor::saveProgress(const std::string& path) {
     if (!loaded_) return false;
     try {
         TOTK_LOG("saveProgress begin");
-        applyStatsToFile();
-        saveAllPouches();
-        saveAutobuilder();
+        applyEditsToFile();
         const std::string outPath = path.empty() ? loadedPath_ : path;
         if (!file_.saveToFile(outPath)) {
             TOTK_LOG("saveProgress: write failed path=%s", outPath.c_str());
             return false;
         }
-#if defined(__SWITCH__)
         if (outPath.rfind("totk:", 0) == 0) {
             if (!SwitchSaveMount::commit()) {
                 TOTK_LOG("saveProgress: commit failed: %s", SwitchSaveMount::lastError().c_str());
                 return false;
             }
         }
-#endif
+        if (trackingChanges_) unchangedFingerprint_ = fileFingerprint();
         TOTK_LOG("saveProgress ok path=%s rupees=%u", outPath.c_str(), stats_.rupees);
         return true;
     } catch (const std::exception& ex) {
@@ -137,19 +159,14 @@ bool SaveEditor::saveProgress(const std::string& path) {
 }
 
 bool SaveEditor::validateAndIndex() {
-    TOTK_STAGE("save.validate.magic");
     if (file_.readU32(0) != 0x01020304) return false;
     if (file_.size() < 2307552 || file_.size() >= 4194304) return false;
 
-    TOTK_STAGE("save.validate.hashTableEnd");
     if (!vars_->findHashTableEnd()) return false;
 
-    TOTK_STAGE("save.validate.resolveOffsets end=0x%zx", vars_->hashTableEnd());
     if (!resolveOffsets()) return false;
 
-    TOTK_STAGE("save.validate.loadGuids guidsAt=0x%zx", guidsArrayOffset_);
     loadGuids();
-    TOTK_STAGE("save.validate.guids=%zu", guids_.size());
 
     const uint32_t header = file_.readU32(4);
     const uint32_t meta = file_.readU32(8);
@@ -162,7 +179,6 @@ bool SaveEditor::validateAndIndex() {
             break;
         }
     }
-    TOTK_STAGE("save.validate.done version=%s", gameVersion_.c_str());
     return true;
 }
 
@@ -209,25 +225,14 @@ static std::string formatPlaytime(uint32_t seconds) {
     const uint32_t mins = (seconds / 60) % 60;
     const uint32_t secs = seconds % 60;
     std::ostringstream oss;
-    oss << std::setfill('0') << std::setw(2) << hrs << ':'
-        << std::setw(2) << mins << ':' << std::setw(2) << secs;
+    oss << std::setfill('0') << std::setw(2) << hrs << ':' << std::setw(2) << mins << ':' << std::setw(2) << secs;
     return oss.str();
 }
 
 void SaveEditor::reloadFromFile() {
-    TOTK_PERF_SCOPE("save.reloadFromFile.total");
-    {
-        TOTK_PERF_SCOPE("save.loadStats");
-        loadStats();
-    }
-    {
-        TOTK_PERF_SCOPE("save.loadPouches");
-        loadPouches();
-    }
-    {
-        TOTK_PERF_SCOPE("save.loadAutobuilder");
-        loadAutobuilder();
-    }
+    loadStats();
+    loadPouches();
+    loadAutobuilder();
 }
 
 void SaveEditor::loadStats() {
@@ -243,7 +248,8 @@ void SaveEditor::loadStats() {
     stats_.savePos = vars_->readVector3(offsetFor("PlayerStatus.SavePos"));
 
     const auto pinTypes = vars_->readUIntArray(pointerFor("MapData.IconData.StampData.Type"));
-    stats_.mapPinCount = static_cast<int>(std::count_if(pinTypes.begin(), pinTypes.end(), [](uint32_t v) { return v != 0; }));
+    stats_.mapPinCount =
+        static_cast<int>(std::count_if(pinTypes.begin(), pinTypes.end(), [](uint32_t v) { return v != 0; }));
     GameLimits::clampPlayerStats(stats_);
 }
 
@@ -270,6 +276,7 @@ void SaveEditor::loadPouches() {
         item.category = "weapons";
         item.id = weaponIds[i];
         item.durability = i < weaponDur.size() ? weaponDur[i] : 70;
+        item.loadedDurability = item.durability;
         item.modifier = i < weaponMod.size() ? weaponMod[i] : 0;
         item.modifierValue = i < weaponModVal.size() ? weaponModVal[i] : 0;
         item.fuseId = i < weaponFuse.size() ? weaponFuse[i] : "";
@@ -297,6 +304,7 @@ void SaveEditor::loadPouches() {
         item.category = "bows";
         item.id = bowIds[i];
         item.durability = i < bowDur.size() ? bowDur[i] : 70;
+        item.loadedDurability = item.durability;
         item.modifier = i < bowMod.size() ? bowMod[i] : 0;
         item.modifierValue = i < bowModVal.size() ? bowModVal[i] : 0;
         equipment_["bows"].push_back(item);
@@ -313,6 +321,7 @@ void SaveEditor::loadPouches() {
         item.category = "shields";
         item.id = shieldIds[i];
         item.durability = i < shieldDur.size() ? shieldDur[i] : 70;
+        item.loadedDurability = item.durability;
         item.modifier = i < shieldMod.size() ? shieldMod[i] : 0;
         item.modifierValue = i < shieldModVal.size() ? shieldModVal[i] : 0;
         item.fuseId = i < shieldFuse.size() ? shieldFuse[i] : "";
@@ -416,7 +425,8 @@ void SaveEditor::loadPouches() {
         const auto horseNoseRed = vars_->readUIntArray(vars_->resolveArrayPointer("OwnedHorseList.Body.NoseColor.Red"));
         const auto horseNoseGreen =
             vars_->readUIntArray(vars_->resolveArrayPointer("OwnedHorseList.Body.NoseColor.Green"));
-        const auto horseNoseBlue = vars_->readUIntArray(vars_->resolveArrayPointer("OwnedHorseList.Body.NoseColor.Blue"));
+        const auto horseNoseBlue =
+            vars_->readUIntArray(vars_->resolveArrayPointer("OwnedHorseList.Body.NoseColor.Blue"));
         const auto horseHairPrimaryRed =
             vars_->readUIntArray(vars_->resolveArrayPointer("OwnedHorseList.Hair.PrimaryColor.Red"));
         const auto horseHairPrimaryGreen =
@@ -480,26 +490,15 @@ void SaveEditor::loadAutobuilder() {
     autobuilderSlots_.clear();
     const auto indices = vars_->readIntArray(pointerFor("AutoBuilder.Draft.Content.Index"));
     const auto isFavorite = hasHash("AutoBuilder.Draft.Content.IsFavorite")
-                                 ? vars_->readBoolArray(pointerFor("AutoBuilder.Draft.Content.IsFavorite"))
-                                 : std::vector<bool>{};
+                                ? vars_->readBoolArray(pointerFor("AutoBuilder.Draft.Content.IsFavorite"))
+                                : std::vector<bool>{};
     const auto blueprints = vars_->readBinaryArray(pointerFor("AutoBuilder.Draft.Content.CombinedActorInfo"));
     const auto cameraPos = vars_->readVector3Array(pointerFor("AutoBuilder.Draft.Content.CameraPos"));
     const auto cameraAt = vars_->readVector3Array(pointerFor("AutoBuilder.Draft.Content.CameraAt"));
-    // AutoBuilder.Draft.Content.IsFavorite (hash 0x67f4b46b, discovered
-    // 2026-08-19 in resources/data/hashes.csv — never previously read or
-    // written by this editor) is the real per-position favorite flag.
-    // `Index` is NOT a favorite/unfavorite marker — it's the display-order
-    // slot (0-29) a favorited position currently occupies in the in-game
-    // Favorites grid, which is why it always reads back as a clean
-    // permutation of 0-29 whenever every position happens to be favorited
-    // (confirmed on real hardware 2026-08-19). Trust IsFavorite for
-    // favorite status; Index is kept only for the display-order mapping in
-    // autobuilderFavoriteSlots() and is meaningless for a position whose
-    // IsFavorite bit is false.
+    // IsFavorite is what marks a favorite. Index is only the age of a record, 0 being the newest,
+    // and says nothing about favorites.
     const size_t totalPositions =
         std::max({indices.size(), isFavorite.size(), blueprints.size(), cameraPos.size(), cameraAt.size()});
-    TOTK_LOG("autobuild: array sizes index=%zu isFavorite=%zu blueprint=%zu cameraPos=%zu cameraAt=%zu",
-             indices.size(), isFavorite.size(), blueprints.size(), cameraPos.size(), cameraAt.size());
     for (size_t i = 0; i < totalPositions; ++i) {
         AutoBuilderSlot slot;
         slot.index = static_cast<int>(i);
@@ -509,11 +508,6 @@ void SaveEditor::loadAutobuilder() {
         if (i < cameraAt.size()) slot.cameraAt = cameraAt[i];
         slot.favorite = i < isFavorite.size() ? isFavorite[i] : (slot.slotValue >= 0);
         autobuilderSlots_.push_back(slot);
-    }
-    for (size_t i = 0; i < autobuilderSlots_.size() && i < 60; ++i) {
-        const auto& slot = autobuilderSlots_[i];
-        TOTK_LOG("autobuild: pos[%zu] slotValue=%d favorite=%d blueprintSize=%zu", i, slot.slotValue,
-                 slot.favorite ? 1 : 0, slot.blueprint.size());
     }
 }
 
@@ -551,19 +545,16 @@ bool SaveEditor::insertAutobuilderNewest(const AutobuilderCai& blueprint, bool f
         return false;
     }
 
-    // Favorites are protected from history eviction. Pick the oldest
-    // unfavorited record (the greatest Index), even when one or more still-
-    // older records are favorites. Removing age K and advancing only ages
-    // 0..K-1 produces 1..K; protected ages K+1..29 remain unchanged. The new
-    // record fills age 0, preserving a unique 0..29 ordering without asking
-    // the user to alter their favorites first.
+    // Replace the oldest record that isn't a favorite, even if some favorites are older. Only
+    // records newer than it move up by one, so every Index from 0 to 29 stays unique.
     long targetPosition = -1;
     int targetIndex = -1;
     for (size_t i = 0; i < autobuilderSlots_.size(); ++i) {
         if (autobuilderSlots_[i].slotValue < 0 || autobuilderSlots_[i].slotValue >= 30) {
-            TOTK_LOG("insertAutobuilderNewest: invalid Index at draftPosition=%zu value=%d favorite=%d blueprintSize=%zu",
-                     i, autobuilderSlots_[i].slotValue, autobuilderSlots_[i].favorite ? 1 : 0,
-                     autobuilderSlots_[i].blueprint.size());
+            TOTK_LOG(
+                "insertAutobuilderNewest: invalid Index at draftPosition=%zu value=%d favorite=%d blueprintSize=%zu", i,
+                autobuilderSlots_[i].slotValue, autobuilderSlots_[i].favorite ? 1 : 0,
+                autobuilderSlots_[i].blueprint.size());
             error = "Autobuild Index data is outside the expected 0-29 range.";
             return false;
         }
@@ -591,16 +582,16 @@ bool SaveEditor::insertAutobuilderNewest(const AutobuilderCai& blueprint, bool f
     if (outDraftPosition) *outDraftPosition = static_cast<size_t>(targetPosition);
     error.clear();
     TOTK_LOG(
-        "insertAutobuilderNewest: draftPosition=%zu evictedIndex=%d favorite=%d blueprintSize=%zu cameraPos=(%.1f,%.1f,%.1f) "
+        "insertAutobuilderNewest: draftPosition=%zu evictedIndex=%d favorite=%d blueprintSize=%zu "
+        "cameraPos=(%.1f,%.1f,%.1f) "
         "cameraAt=(%.1f,%.1f,%.1f) index=0",
-        static_cast<size_t>(targetPosition), targetIndex, favorite ? 1 : 0, target.blueprint.size(),
-        target.cameraPos.x, target.cameraPos.y, target.cameraPos.z, target.cameraAt.x, target.cameraAt.y,
-        target.cameraAt.z);
+        static_cast<size_t>(targetPosition), targetIndex, favorite ? 1 : 0, target.blueprint.size(), target.cameraPos.x,
+        target.cameraPos.y, target.cameraPos.z, target.cameraAt.x, target.cameraAt.y, target.cameraAt.z);
     return true;
 }
 
 bool SaveEditor::importAutobuilderFavorite(int favoriteIndex, const AutobuilderCai& blueprint, std::string& error,
-                                            size_t* outDraftPosition) {
+                                           size_t* outDraftPosition) {
     if (favoriteIndex < 0 || favoriteIndex >= kMaxAutobuildFavorites) {
         error = "Favorite slot must be between 1 and " + std::to_string(kMaxAutobuildFavorites) + ".";
         return false;
@@ -616,12 +607,8 @@ bool SaveEditor::importAutobuilderFavorite(int favoriteIndex, const AutobuilderC
     return inserted;
 }
 
-bool SaveEditor::importAutobuilderHistory(long historyDraftPosition, const AutobuilderCai& blueprint,
-                                           std::string& error, size_t* outDraftPosition) {
-    if (historyDraftPosition >= 0) {
-        TOTK_LOG("importAutobuilderHistory: ignoring obsolete physical target=%ld; inserting newest",
-                 historyDraftPosition);
-    }
+bool SaveEditor::importAutobuilderHistory(const AutobuilderCai& blueprint, std::string& error,
+                                          size_t* outDraftPosition) {
     return insertAutobuilderNewest(blueprint, false, error, outDraftPosition);
 }
 
@@ -692,7 +679,8 @@ void SaveEditor::saveAllPouches() {
     vars_->writeString64Array(arrayPtr("Pouch.Armor.Content.Name"), armorIds);
     vars_->writeUIntArray(arrayPtr("Pouch.Armor.Content.ColorVariation"), armorDye);
 
-    const auto writeStackItems = [&](const std::string& prefix, const std::vector<StackItem>& items, bool isFood = false) {
+    const auto writeStackItems = [&](const std::string& prefix, const std::vector<StackItem>& items,
+                                     bool isFood = false) {
         const size_t maxSize = vars_->readString64Array(arrayPtr(prefix + ".Content.Name")).size();
         std::vector<std::string> ids(maxSize);
         std::vector<int32_t> counts(maxSize, 0);
@@ -932,34 +920,23 @@ void SaveEditor::saveAutobuilder() {
     const auto existingCameraPos = vars_->readVector3Array(cameraPosPtr);
     const auto existingCameraAt = vars_->readVector3Array(cameraAtPtr);
 
-    // IsFavorite (hash 0x67f4b46b, discovered 2026-08-19) is the real
-    // per-position favorite flag and must be written back alongside Index —
-    // previously this function only ever wrote Index/blueprint/camera data,
-    // so an imported build's blueprint could land correctly while the game
-    // still didn't consider that position an actual favorite. Index (favorite
-    // display-order slot 0-29, or -1) stays a materially SHORTER on-disk
-    // array than CombinedActorInfo/CameraPos/CameraAt (confirmed on real
-    // hardware 2026-08-19). Each array keeps its OWN existing on-disk length
-    // here; writeXArray() below writes in place at each array's own fixed
-    // stride and cannot grow/shrink it (see VariableStore::writeBinaryArray).
+    // IsFavorite has to be written along with Index, or the game won't treat the record as a
+    // favorite. The arrays have different lengths in the save and can't be resized, so each one
+    // keeps its own.
     const size_t indexSize = existingIndices.size();
     const size_t isFavoriteSize = existingIsFavorite.size();
     const size_t positionSize =
         std::max({existingBlueprints.size(), existingCameraPos.size(), existingCameraAt.size()});
     if (indexSize == 0 && isFavoriteSize == 0 && positionSize == 0) return;
 
-    // writeBinaryArray() writes each element in place at the file's existing
-    // length-prefixed layout (see VariableStore::writeBinaryArray) — it
-    // cannot grow/shrink an element without corrupting everything after it.
-    // Validate every element we're about to touch is still exactly
-    // kCaiSize before writing anything, rather than partially writing then
-    // discovering a mismatch.
+    // Elements are overwritten in place, so check that all of them have the expected size before
+    // writing any.
     for (size_t i = 0; i < autobuilderSlots_.size() && i < positionSize; ++i) {
-        if (autobuilderSlots_[i].blueprint.empty()) continue;  // untouched slot, nothing to write
+        if (autobuilderSlots_[i].blueprint.empty()) continue;
         const size_t existingSize = i < existingBlueprints.size() ? existingBlueprints[i].size() : 0;
         if (autobuilderSlots_[i].blueprint.size() != existingSize) {
             TOTK_LOG("saveAutobuilder: refusing write, slot %zu blueprint size %zu != on-disk %zu", i,
-                      autobuilderSlots_[i].blueprint.size(), existingSize);
+                     autobuilderSlots_[i].blueprint.size(), existingSize);
             return;
         }
     }
@@ -992,24 +969,6 @@ void SaveEditor::saveAutobuilder() {
     vars_->writeBinaryArray(blueprintPtr, blueprints);
     vars_->writeVector3Array(cameraPosPtr, cameraPos);
     vars_->writeVector3Array(cameraAtPtr, cameraAt);
-}
-
-bool SaveEditor::restoreAllWeaponDecay() {
-    bool changed = false;
-    for (auto& item : equipment_["weapons"]) {
-        if (item.id.find("(decayed)") != std::string::npos) {
-            const auto pos = item.id.find(" (decayed)");
-            if (pos != std::string::npos) item.id = item.id.substr(0, pos);
-            changed = true;
-        }
-    }
-    return changed;
-}
-
-bool SaveEditor::restoreAllDurability(const std::string& category) {
-    if (!equipment_.count(category)) return false;
-    for (auto& item : equipment_[category]) item.durability = 999;
-    return true;
 }
 
 bool SaveEditor::removeAllMapPins() {
@@ -1076,7 +1035,7 @@ bool SaveEditor::addEquipmentItem(const std::string& category, const std::string
     EquipmentItem item;
     item.category = category;
     item.id = id;
-    item.durability = 70;
+    item.durability = GameLimits::equipmentMaximumDurability(item);
     GameLimits::clampEquipmentItem(item);
     equipment_[category].push_back(item);
     return true;
@@ -1132,8 +1091,7 @@ bool SaveEditor::addStackItem(const std::string& category, const std::string& id
 
 bool SaveEditor::addArmorItem(const std::string& id) {
     if (id.empty() || !loaded_ || !vars_) return false;
-    const size_t maxSize =
-        vars_->readString64Array(vars_->resolveArrayPointer("Pouch.Armor.Content.Name")).size();
+    const size_t maxSize = vars_->readString64Array(vars_->resolveArrayPointer("Pouch.Armor.Content.Name")).size();
     if (armors_.size() >= maxSize) return false;
 
     ArmorItem item;
@@ -1147,7 +1105,7 @@ bool SaveEditor::addHorseItem(const std::string& id) {
     if (id.empty() || !loaded_ || !vars_) return false;
     if (horses_.size() >= horseCapacity()) return false;
 
-    HorseItem item = HorseDefaults::createForId(id, horses_, vars_.get());
+    HorseItem item = HorseDefaults::createForId(id);
     HorseDefaults::finalizeForStableSave(item, horses_, vars_.get());
     horses_.push_back(item);
     return true;
@@ -1192,99 +1150,88 @@ int SaveEditor::countCompletedHashes(const std::string& category) const {
     return count;
 }
 
-bool SaveEditor::unlockAllCompletion(const std::string& category) {
-    const auto& hashes = CompletismData::instance().hashesFor(category);
-    if (hashes.empty()) return false;
-    bool changed = false;
-    for (const uint32_t hash : hashes) {
-        const auto offset = vars_->tryGetHashOffset(hash);
-        if (!offset) continue;
-        if (vars_->readUInt(*offset) == 0) {
-            vars_->writeUInt(*offset, 1);
-            changed = true;
-        }
-    }
-    return changed;
+namespace {
+
+constexpr int kSlotsPerSaveFile = 6;
+
+std::string slotDirectory(std::string basePath, int saveFile, int slot) {
+    while (!basePath.empty() && basePath.back() == '/') basePath.pop_back();
+    if (saveFile == 2) basePath += "/01";
+    return basePath + "/slot_0" + std::to_string(slot);
 }
 
-bool SaveEditor::pinMissingLocations(const std::string& category, int limit) {
-    const auto& data = CompletismData::instance();
-    const std::vector<uint32_t>* hashes = nullptr;
-    const auto& foundHashes = data.hashesFor(category + "_found");
-    const auto& defeatedHashes = data.hashesFor(category + "_defeated");
-    const auto& directHashes = data.hashesFor(category);
-    if (!foundHashes.empty()) {
-        hashes = &foundHashes;
-    } else if (!defeatedHashes.empty()) {
-        hashes = &defeatedHashes;
-    } else if (!directHashes.empty()) {
-        hashes = &directHashes;
+void readCaptionInto(SaveSlotInfo& info) {
+    CaptionMetadata caption;
+    if (pathExists(info.captionPath) && CaptionParser::loadFromFile(info.captionPath, caption, false) &&
+        caption.valid) {
+        info.hasCaption = true;
+        info.formattedDate = caption.formattedDate;
+        info.sortKey = caption.sortKey;
+        info.autosave = caption.autosave;
+        info.locationName = CaptionParser::displayLocationName(caption);
     } else {
-        return false;
+        info.formattedDate = "Unknown save time";
+        info.sortKey = static_cast<int64_t>(info.slotIndex);
     }
+}
 
-    const auto& coords = data.coordinatesFor(category);
-    if (coords.empty()) return false;
+}  // namespace
 
-    const size_t typePtr = pointerFor("MapData.IconData.StampData.Type");
-    const size_t posPtr = pointerFor("MapData.IconData.StampData.Pos");
-    auto types = vars_->readUIntArray(typePtr);
-    auto positions = vars_->readVector3Array(posPtr);
-    int added = 0;
-
-    for (size_t i = 0; i < hashes->size() && i < coords.size() && added < limit; ++i) {
-        const auto offset = vars_->tryGetHashOffset((*hashes)[i]);
-        if (!offset || vars_->readUInt(*offset) != 0) continue;
-
-        for (size_t pin = 0; pin < types.size(); ++pin) {
-            if (types[pin] != 0) continue;
-            types[pin] = murmurHash3("MapPinType_Crystal");
-            if (pin < positions.size()) {
-                positions[pin].x = coords[i][0];
-                positions[pin].y = coords[i][2];
-                positions[pin].z = coords[i][1];
-            }
-            added++;
-            break;
+bool SaveEditor::hasSaveSlots(const std::string& basePath) {
+    if (basePath.empty()) return false;
+    for (int saveFile = 1; saveFile <= 2; ++saveFile) {
+        for (int i = 0; i < kSlotsPerSaveFile; ++i) {
+            if (pathExists(slotDirectory(basePath, saveFile, i) + "/progress.sav")) return true;
         }
     }
+    return false;
+}
 
-    if (added > 0) {
-        vars_->writeUIntArray(typePtr, types);
-        vars_->writeVector3Array(posPtr, positions);
-        stats_.mapPinCount += added;
-    }
-    return added > 0;
+SaveSlotInfo SaveEditor::describeSaveFile(const std::string& progressPath) {
+    SaveSlotInfo info;
+    info.slotIndex = 0;
+    info.progressPath = progressPath;
+    info.dateLabel = "Save file";
+    const size_t slash = progressPath.find_last_of('/');
+    if (slash != std::string::npos) info.captionPath = progressPath.substr(0, slash) + "/caption.sav";
+    readCaptionInto(info);
+    return info;
+}
+
+bool SaveEditor::looksLikeProgressSave(const std::string& path) {
+    std::FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file) return false;
+    unsigned char magic[4] = {};
+    const bool readOk = std::fread(magic, 1, sizeof(magic), file) == sizeof(magic);
+    std::fseek(file, 0, SEEK_END);
+    const long size = std::ftell(file);
+    std::fclose(file);
+    // Same magic and size bounds as validateAndIndex().
+    return readOk && magic[0] == 0x04 && magic[1] == 0x03 && magic[2] == 0x02 && magic[3] == 0x01 && size >= 2307552 &&
+           size < 4194304;
 }
 
 std::vector<SaveSlotInfo> SaveEditor::scanSaveDirectory(const std::string& basePath) {
     std::vector<SaveSlotInfo> slots;
     if (basePath.empty()) return slots;
-    for (int i = 0; i < 6; ++i) {
-        SaveSlotInfo info;
-        info.slotIndex = i;
-        const std::string slotDir = basePath + "/slot_0" + std::to_string(i);
-        info.progressPath = slotDir + "/progress.sav";
-        info.captionPath = slotDir + "/caption.sav";
-        if (!pathExists(info.progressPath)) continue;
+    for (int saveFile = 1; saveFile <= 2; ++saveFile) {
+        for (int i = 0; i < kSlotsPerSaveFile; ++i) {
+            SaveSlotInfo info;
+            info.slotIndex = i;
+            info.saveFile = saveFile;
+            const std::string slotDir = slotDirectory(basePath, saveFile, i);
+            info.progressPath = slotDir + "/progress.sav";
+            info.captionPath = slotDir + "/caption.sav";
+            if (!pathExists(info.progressPath)) continue;
 
-        info.dateLabel = "Slot " + std::to_string(i);
-        CaptionMetadata caption;
-        if (pathExists(info.captionPath) && CaptionParser::loadFromFile(info.captionPath, caption, false) &&
-            caption.valid) {
-            info.hasCaption = true;
-            info.formattedDate = caption.formattedDate;
-            info.sortKey = caption.sortKey;
-            info.autosave = caption.autosave;
-            info.locationName = CaptionParser::displayLocationName(caption);
-        } else {
-            info.formattedDate = "Unknown save time";
-            info.sortKey = static_cast<int64_t>(i);
+            info.dateLabel = "Slot " + std::to_string(i);
+            readCaptionInto(info);
+            slots.push_back(std::move(info));
         }
-        slots.push_back(std::move(info));
     }
 
     std::sort(slots.begin(), slots.end(), [](const SaveSlotInfo& a, const SaveSlotInfo& b) {
+        if (a.saveFile != b.saveFile) return a.saveFile < b.saveFile;
         if (a.sortKey != b.sortKey) return a.sortKey > b.sortKey;
         if (a.autosave != b.autosave) return a.autosave < b.autosave;
         return a.slotIndex < b.slotIndex;

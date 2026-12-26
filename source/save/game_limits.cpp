@@ -39,10 +39,8 @@ const std::vector<uint32_t>& validStaminaValues() {
 const std::unordered_set<uint32_t>& validArmorDyeValues() {
     static const std::unordered_set<uint32_t> kValues = [] {
         std::unordered_set<uint32_t> values;
-        const char* colors[] = {"None",   "Blue",        "Red",         "Yellow",      "White",
-                                "Black",  "Purple",      "Green",       "LightBlue",   "Navy",
-                                "Orange", "Pink",        "Crimson",     "LightYellow", "Brown",
-                                "Gray"};
+        const char* colors[] = {"None",      "Blue", "Red",    "Yellow", "White",   "Black",       "Purple", "Green",
+                                "LightBlue", "Navy", "Orange", "Pink",   "Crimson", "LightYellow", "Brown",  "Gray"};
         for (const char* color : colors) {
             values.insert(murmurHash3(color));
         }
@@ -53,17 +51,15 @@ const std::unordered_set<uint32_t>& validArmorDyeValues() {
 
 const std::unordered_map<std::string, int32_t>& maximumQuantityOverrides() {
     static const std::unordered_map<std::string, int32_t> kValues = {
-        {"Item_Ore_L", 999999},
-        {"Item_Ore_M", 999999},
-        {"Energy_Material_01", 999999},
-        {"Obj_WarpDLC", 3},
-        {"Obj_KorokNuts", 1000},
-        {"MinusRupee_00", 999999},
+        {"Item_Ore_L", 999999}, {"Item_Ore_M", 999999},  {"Energy_Material_01", 999999},
+        {"Obj_WarpDLC", 3},     {"Obj_KorokNuts", 1000}, {"MinusRupee_00", 999999},
     };
     return kValues;
 }
 
-uint32_t hashModifier(const char* name) { return murmurHash3(name); }
+uint32_t hashModifier(const char* name) {
+    return murmurHash3(name);
+}
 
 bool isDurabilityModifier(uint32_t modifier) {
     static const uint32_t kDurabilityUp = hashModifier("DurabilityUp");
@@ -71,28 +67,22 @@ bool isDurabilityModifier(uint32_t modifier) {
     return modifier == kDurabilityUp || modifier == kDurabilityUpPlus;
 }
 
-int32_t defaultEquipmentDurability() { return 70; }
-
-int32_t equipmentMaximumDurability(const EquipmentItem& item) {
-    int32_t maxDurability = defaultEquipmentDurability();
-    if (isDurabilityModifier(item.modifier)) {
-        const int32_t bonus = clampValue(item.modifierValue, 1, GameLimits::kModifierValueMax);
-        maxDurability += bonus;
-    }
-    return maxDurability;
+int32_t baseEquipmentDurability(const std::string& id) {
+    // The Hylian Shield is far above the usual ceiling. Other exceptions are
+    // covered by EquipmentItem::loadedDurability.
+    return id == "Weapon_Shield_030" ? 800 : 70;
 }
 
 }  // namespace
 
 int32_t GameLimits::equipmentMaximumDurability(const EquipmentItem& item) {
-    int32_t maxDurability = 70;
-    static const uint32_t kDurabilityUp = murmurHash3("DurabilityUp");
-    static const uint32_t kDurabilityUpPlus = murmurHash3("DurabilityUpPlus");
-    if (item.modifier == kDurabilityUp || item.modifier == kDurabilityUpPlus) {
-        const int32_t bonus = std::max(1, std::min(item.modifierValue, kModifierValueMax));
+    int32_t maxDurability = baseEquipmentDurability(item.id);
+    if (isDurabilityModifier(item.modifier)) {
+        const int32_t bonus = clampValue(item.modifierValue, 1, kModifierValueMax);
         maxDurability += bonus;
     }
-    return maxDurability;
+    // Writing a save must never wear down equipment the player already had.
+    return std::max(maxDurability, item.loadedDurability);
 }
 
 uint32_t GameLimits::clampRupees(long value) {
@@ -121,8 +111,6 @@ uint32_t GameLimits::clampMaxStamina(long value) {
     if (value > 0xFFFFFFFFL) return values.back();
 
     const uint32_t raw = static_cast<uint32_t>(value);
-    if (isValidStaminaValue(raw)) return raw;
-
     uint32_t closest = values.front();
     int64_t bestDistance = std::llabs(static_cast<int64_t>(raw) - static_cast<int64_t>(closest));
     for (uint32_t candidate : values) {
@@ -178,31 +166,8 @@ int32_t GameLimits::maximumStackQuantity(const std::string& itemId) {
     return kStackQuantityDefaultMax;
 }
 
-bool GameLimits::isValidArmorDye(uint32_t dyeColor) { return validArmorDyeValues().count(dyeColor) > 0; }
-
-bool GameLimits::isValidStaminaValue(uint32_t value) {
-    for (uint32_t candidate : validStaminaValues()) {
-        if (candidate == value) return true;
-    }
-    return false;
-}
-
-std::string GameLimits::staminaWheelLabel(uint32_t value) {
-    switch (value) {
-        case 1148846080u: return "1 wheel";
-        case 1150681088u: return "1 wheel + 1/5";
-        case 1152319488u: return "1 wheel + 2/5";
-        case 1153957888u: return "1 wheel + 3/5";
-        case 1155596288u: return "1 wheel + 4/5";
-        case 1157234688u: return "2 wheels";
-        case 1158250496u: return "2 wheels + 1/5";
-        case 1159069696u: return "2 wheels + 2/5";
-        case 1159888896u: return "2 wheels + 3/5";
-        case 1160708096u: return "2 wheels + 4/5";
-        case 1161527296u: return "3 wheels";
-        case 1342177279u: return "Infinite (editor)";
-        default: return {};
-    }
+bool GameLimits::isValidArmorDye(uint32_t dyeColor) {
+    return validArmorDyeValues().count(dyeColor) > 0;
 }
 
 void GameLimits::applyEquipmentFuse(EquipmentItem& item, const std::string& fuseId) {
@@ -292,8 +257,7 @@ void GameLimits::clampHorseItem(HorseItem& item) {
 
 void GameLimits::clampAllPouches(std::map<std::string, std::vector<EquipmentItem>>& equipment,
                                  std::map<std::string, std::vector<StackItem>>& stackItems,
-                                 std::vector<ArmorItem>& armors,
-                                 std::vector<HorseItem>& horses) {
+                                 std::vector<ArmorItem>& armors, std::vector<HorseItem>& horses) {
     for (auto& [_, items] : equipment) {
         for (auto& item : items) {
             clampEquipmentItem(item);

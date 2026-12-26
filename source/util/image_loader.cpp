@@ -3,8 +3,6 @@
 #include <cstring>
 #include <vector>
 
-#include "util/icon_texture_cache.hpp"
-
 namespace totk {
 
 namespace {
@@ -39,14 +37,6 @@ bool loadPngFromMem(brls::Image* image, const std::vector<uint8_t>& pngBytes) {
 
     image->setImageFromMem(pngBytes.data(), static_cast<int>(pngBytes.size()));
     return image->getOriginalImageWidth() > 0.0f && image->getOriginalImageHeight() > 0.0f;
-}
-
-bool loadRomfsImage(brls::Image* image, const std::string& relativePath) {
-    return IconTextureCache::instance().apply(image, relativePath);
-}
-
-bool loadRomfsImageFirst(brls::Image* image, const std::vector<std::string>& relativePaths) {
-    return IconTextureCache::instance().applyFirst(image, relativePaths);
 }
 
 }  // namespace totk

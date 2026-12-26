@@ -6,9 +6,7 @@
 
 namespace totk::ui {
 
-// Build detail view: full image gallery, creator, description, and an
-// "Import to Slot" action that downloads the blueprint and hands off to
-// pushAutobuildSlotPicker() to choose the target Favorites slot.
+// One HyruleWorks build, with its pictures, creator and description, and a button to import it.
 class AutobuildDetailActivity : public brls::Activity {
 public:
     explicit AutobuildDetailActivity(int buildId);

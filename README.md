@@ -4,9 +4,9 @@
   <img src="docs/images/banner.png" alt="ToTK Save Editor" width="600">
 </p>
 
-**ToTK Save Editor** is a native Nintendo Switch homebrew application for editing *The Legend of Zelda: Tears of the Kingdom* saves. It provides a controller-first interface for choosing an exported save, adjusting player stats, managing inventory and horses, and importing Autobuild blueprints from either the online HyruleWorks catalog or local `.cai` files.
+**ToTK Save Editor** is a native Nintendo Switch homebrew application for editing *The Legend of Zelda: Tears of the Kingdom* saves. It provides a controller-first interface for choosing a save, adjusting player stats, managing inventory and horses, and importing Autobuild blueprints from either the online HyruleWorks catalog or local `.cai` files.
 
-The editor works with save data exported by a homebrew save manager; it does not modify Nintendo Switch system storage directly. All editing takes place on the exported files on the SD card, so you remain in control of when edited data is imported back into the game.
+The editor can open the save on your console directly, for any user who has one, or a backup on the SD card. **Edits to a console save are written straight into it when you press Y**, so make a backup with a save manager such as JKSV first. Edits to a backup stay in that backup until you restore it with your save manager.
 
 > [!WARNING]
 > Back up your save before editing it. This is an unofficial community project, and save editing is always performed at your own risk. Use only with your own save data and respect Nintendo's terms and applicable laws.
@@ -14,6 +14,7 @@ The editor works with save data exported by a homebrew save manager; it does not
 ## Features
 
 - Native Switch UI built with Borealis, including controller and touch support.
+- Choose any console user's save, or browse the SD card for a backup folder or a single `progress.sav`.
 - Save-slot picker with screenshot, in-game location name, save type/date, player stats, and completion snapshot.
 - Player-stat, pouch-capacity, position, and map-pin editing.
 - Inventory management for shields, weapons, bows, armor, materials, meals, Zonai devices, key items, and horses.
@@ -34,13 +35,20 @@ The editor works with save data exported by a homebrew save manager; it does not
 | **X** | Add an inventory item, or open the local Autobuild import browser on the Autobuild tab. |
 | **Y** | Write the current save to `progress.sav`. |
 
-Edits live in memory until you press **Y**. You can move between tabs before saving, but leaving the editor with **B** does not write changes automatically.
+Edits live in memory until you press **Y**. You can move between tabs before saving, and if you leave the editor with **B** while there are unsaved changes, it asks whether to save, discard them, or keep editing.
 
 ### 1. Save picker
 
-The first screen lists the exports found in `saves/`. Select a row with **A** to load it.
+The first screen lists the save slots of the user you started the app with. Select a row with **A** to load it.
 
-The focused save's detail panel shows its screenshot, real in-game location name when available, date, manual/autosave state, hearts, stamina, playtime, rupees, battery cells, and the current Korok, shrine, and lightroot totals. This makes it easier to identify the correct export before making changes.
+To work with a different save, press **Y**, or select the row above the list that shows whose saves are open. You can then choose:
+
+- **A user on this console.** Everyone with a *Tears of the Kingdom* save is listed.
+- **A backup on the SD card.** Shortcuts appear for JKSV and Checkpoint backups if you have them, or you can browse the whole card. Open a folder that contains `slot_00`, `slot_01` and so on, then choose **Open the saves in this folder**, or pick a single `progress.sav`. Zipped backups need to be unpacked first.
+
+Saves from the Nintendo Switch 2 Edition can hold a second save file. When there is one, the list is split into **Save file 1** and **Save file 2 (Switch 2 Edition)**.
+
+The focused save's detail panel shows its screenshot, real in-game location name when available, date, manual/autosave state, hearts, stamina, playtime, rupees, battery cells, and the current Korok, shrine, and lightroot totals. This makes it easier to identify the correct save before making changes.
 
 After a save loads, the editor opens on **Stats**. Returning to the picker refreshes the displayed data for the save you edited.
 
@@ -109,16 +117,16 @@ Use **+** or **X** to add a horse and **Delete Item** to remove one. As with oth
 
 ### 10. Autobuild
 
-The Autobuild tab displays the save's **30 Favorites slots** and its unfavorited History drafts. Each card can use the game cache's thumbnail or a locally stored preview image when available.
+The Autobuild tab shows the save's builds: up to 8 **Favorites**, as in the game, and the rest of its 30 builds as **History**. Each card can use the game cache's thumbnail or a locally stored preview image when available.
 
 #### Browse HyruleWorks online
 
 1. Select **Browse HyruleWorks Catalog** and press **A**.
-2. In the catalog, use **X** to search, **L/R** to move between result pages, and **A** to open a build.
+2. The newest builds on the site are listed. Press **A** to open one, **L/R** to see newer or older builds, or **Y** to refresh the list. To find something specific, search hyruleworks.com on a phone or PC, then press **X** and enter the number at the end of the build's web address.
 3. The build detail screen shows the build name, creator, description, and every available preview image. Use **L/R** there to cycle images.
 4. Press **A** to download and validate the blueprint.
-5. Select one of the 30 Favorites slots to overwrite it, or choose **New History Entry** to add it to History. An occupied Favorite is explicitly marked before you choose it.
-6. The import is saved to the loaded export's Autobuild data. Press **Y** on the main editor when you also need to write the rest of the save.
+5. Select one of the 8 Favorites slots, or choose **New History Entry** to add it to History. An occupied Favorite is explicitly marked before you choose it.
+6. The import is saved to the loaded save's Autobuild data. Press **Y** on the main editor when you also need to write the rest of the save.
 
 An internet connection is required only for catalog browsing, images, and downloading online blueprints. Builds without an importable blueprint are excluded from the catalog list.
 
@@ -139,13 +147,22 @@ If you care about the icon being updated, then after import, go into the game, a
 Prior to importing any autobuilds, you should make a backup of both the savegame and cache files using JKSV. The way they get imported into the game isn't 100% stable when it comes to the icons and `.cai` files. Unfortunately the way it's designed, it isn't just a simple replace one build with another. One thing believed to have completely broken the autobuilds and icon updates was adding an object that wasn't normally obtainable (Zelda's cutscene torch), so avoiding those types of items is advised. Again, back up both cache and save with JKSV prior to any imports to be safe.
 
 
-
 ### 11. About
 
 The About tab shows the version of the app and recognizes the save-format researchers, data sources, community resources, libraries, and port author that make the project possible. Full linked credits are below.
 
+## Building
 
+You need [devkitPro](https://devkitpro.org/wiki/Getting_Started) with the packages `switch-dev`, `switch-glfw`, `switch-curl`, `switch-mbedtls` and `switch-cmake`, and a folder without spaces in its path.
 
+```bash
+git clone --recurse-submodules=lib/borealis https://github.com/electrotamp/ToTK-Save-Editor-App.git
+cd ToTK-Save-Editor-App
+git -C lib/borealis apply ../../scripts/borealis.patch
+bash scripts/build_save_editor.sh
+```
+
+The result is `build-switch/totk_save_editor.nro`. Set `DEVKITPRO` first if devkitPro is not in `/opt/devkitpro`. Pass `-DTOTK_NXLINK_DEBUG=ON` to see the log on a PC when starting the app with `nxlink -s`.
 
 ## Credits
 

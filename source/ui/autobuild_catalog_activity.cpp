@@ -9,11 +9,13 @@
 
 #include <borealis/core/application.hpp>
 #include <borealis/core/box.hpp>
+#include <borealis/core/touch/tap_gesture.hpp>
 #include <borealis/views/applet_frame.hpp>
 #include <borealis/views/image.hpp>
 #include <borealis/views/label.hpp>
 #include <borealis/views/scrolling_frame.hpp>
 
+#include <algorithm>
 #include <functional>
 
 namespace totk::ui {
@@ -31,6 +33,40 @@ brls::View* AutobuildCatalogActivity::createContentView() {
     root->setHeightPercentage(100);
     root->setPadding(16, 16, 16, 16);
     root_ = root;
+
+    // Outside the list, so something can be focused while it is loading or empty.
+    numberRow_ = new brls::Box();
+    numberRow_->setAxis(brls::Axis::ROW);
+    numberRow_->setAlignItems(brls::AlignItems::CENTER);
+    numberRow_->setWidthPercentage(100);
+    numberRow_->setHeight(48);
+    numberRow_->setShrink(0);
+    numberRow_->setMarginBottom(10);
+    numberRow_->setPadding(0, 16, 0, 16);
+    numberRow_->setCornerRadius(6);
+    numberRow_->setBackgroundColor(nvgRGBA(255, 255, 255, 12));
+    numberRow_->setFocusable(true);
+
+    auto* numberTitle = new brls::Label();
+    numberTitle->setFocusable(false);
+    numberTitle->setFontSize(17);
+    numberTitle->setGrow(1.0f);
+    numberTitle->setText("Open a build by its number");
+    numberRow_->addView(numberTitle);
+
+    auto* numberHint = new brls::Label();
+    numberHint->setFocusable(false);
+    numberHint->setFontSize(14);
+    numberHint->setTextColor(nvgRGB(160, 160, 160));
+    numberHint->setText("Find builds at hyruleworks.com on your phone or PC");
+    numberRow_->addView(numberHint);
+
+    numberRow_->registerAction("Open", brls::BUTTON_A, [this](brls::View*) {
+        brls::sync([this]() { openByNumber(); });
+        return true;
+    });
+    numberRow_->addGestureRecognizer(new brls::TapGestureRecognizer(numberRow_));
+    root->addView(numberRow_);
 
     statusLabel_ = new brls::Label();
     statusLabel_->setFocusable(false);
@@ -58,66 +94,92 @@ brls::View* AutobuildCatalogActivity::createContentView() {
             return true;
         },
         false, true);
-    root->registerAction(
-        "Search", brls::BUTTON_X, [this](brls::View*) { openSearch(); return true; }, false, true);
-    root->registerAction(
-        "Prev Page", brls::BUTTON_LB,
-        [this](brls::View*) {
-            if (page_ > 1) loadPage(page_ - 1);
-            return true;
-        },
-        false, true);
-    root->registerAction(
-        "Next Page", brls::BUTTON_RB, [this](brls::View*) { loadPage(page_ + 1); return true; }, false, true);
+    root->registerAction("Open by Number", brls::BUTTON_X, [this](brls::View*) {
+        openByNumber();
+        return true;
+    });
+    root->registerAction("Refresh", brls::BUTTON_Y, [this](brls::View*) {
+        brls::sync([this]() { refresh(); });
+        return true;
+    });
+    root->registerAction("Newer", brls::BUTTON_LB, [this](brls::View*) {
+        brls::sync([this]() {
+            if (!loading_ && page_ > 0) loadPage(page_ - 1);
+        });
+        return true;
+    });
+    root->registerAction("Older", brls::BUTTON_RB, [this](brls::View*) {
+        brls::sync([this]() {
+            if (!loading_ && !pages_.empty() && (page_ + 1 < pages_.size() || nextBelow_ > 1)) loadPage(page_ + 1);
+        });
+        return true;
+    });
 
     auto* frame = new brls::AppletFrame(root);
     totk::ui::setCenteredHeaderTitle(frame, "HyruleWorks Catalog");
-    // Same wallpaper/wisp treatment as every other editor screen — attached
-    // to the frame itself, not root, so it covers the header/footer too.
     totk::ui::attachEditorBackground(frame);
 
-    loadPage(1);
+    refresh();
     return frame;
 }
 
-void AutobuildCatalogActivity::loadPage(int page) {
-    page_ = page;
+void AutobuildCatalogActivity::refresh() {
+    pages_.clear();
+    nextBelow_ = 0;
+    loadPage(0);
+}
+
+void AutobuildCatalogActivity::loadPage(size_t page) {
     ++loadGeneration_;
     const int generation = loadGeneration_;
-    hasNextPage_ = false;
-    if (root_) {
-        root_->setActionAvailable(brls::BUTTON_LB, page_ > 1);
-        root_->setActionAvailable(brls::BUTTON_RB, false);
+
+    if (page < pages_.size()) {
+        page_ = page;
+        builds_ = pages_[page];
+        renderBuilds();
+        return;
     }
 
-    if (statusLabel_) {
-        statusLabel_->setText("Loading page " + std::to_string(page) + "...");
-    }
+    loading_ = true;
+    if (statusLabel_) statusLabel_->setText(page == 0 ? "Loading the newest builds..." : "Loading older builds...");
+    brls::Application::giveFocus(numberRow_);  // off the cards about to go
     if (listBox_) listBox_->clearViews(false);
     rowImages_.clear();
 
-    const std::string query = searchQuery_;
-    brls::async([this, page, query, generation]() {
+    const int below = nextBelow_;
+    brls::async([this, generation, page, below]() {
         std::vector<totk::net::HyruleWorksBuildSummary> builds;
-        bool hasNextPage = false;
         std::string error;
-        const bool ok = totk::net::fetchHyruleWorksCatalogPage(page, query, builds, hasNextPage, error);
-        brls::sync([this, generation, ok, builds, hasNextPage, error]() {
-            if (generation != loadGeneration_) return;  // superseded by a newer page/search request
-            hasNextPage_ = ok && hasNextPage;
-            if (root_) root_->setActionAvailable(brls::BUTTON_RB, hasNextPage_);
-            // Builds with no attached blueprint can't be imported at all —
-            // hide them rather than showing a dead-end card, per explicit
-            // request.
-            builds_.clear();
-            for (auto& build : builds) {
-                if (!build.caiFileUrl.empty()) builds_.push_back(build);
-            }
+        int nextBelow = below;
+        const bool ok = page == 0 ? totk::net::fetchHyruleWorksLatestBuilds(builds, error)
+                                  : totk::net::fetchHyruleWorksOlderBuilds(nextBelow, builds, error);
+        brls::sync([this, generation, page, nextBelow, ok, builds, error]() {
+            if (generation != loadGeneration_) return;  // a newer request has started
+            loading_ = false;
             if (!ok) {
-                if (statusLabel_) statusLabel_->setText(error.empty() ? "Failed to load catalog." : error);
+                if (page > 0) {
+                    brls::Application::notify(error);
+                    loadPage(page - 1);  // already fetched
+                } else if (statusLabel_) {
+                    statusLabel_->setText(error.empty() ? "Failed to load catalog." : error);
+                }
                 return;
             }
-            renderBuilds();
+
+            if (page == 0) {
+                nextBelow_ = builds.front().id;
+                for (const auto& build : builds) nextBelow_ = std::min(nextBelow_, build.id);
+            } else {
+                nextBelow_ = nextBelow;
+            }
+
+            // Builds without a blueprint can't be imported.
+            std::vector<totk::net::HyruleWorksBuildSummary> importable;
+            for (const auto& build : builds) {
+                if (!build.caiFileUrl.empty()) importable.push_back(build);
+            }
+            pages_.push_back(std::move(importable));
+            loadPage(page);
         });
     });
 }
@@ -128,9 +190,10 @@ void AutobuildCatalogActivity::renderBuilds() {
     rowImages_.clear();
 
     if (statusLabel_) {
-        std::string status = "Page " + std::to_string(page_);
-        if (!searchQuery_.empty()) status += " — search: \"" + searchQuery_ + "\"";
-        if (builds_.empty()) status += " — no importable builds found";
+        const bool more = page_ + 1 < pages_.size() || nextBelow_ > 1;
+        std::string status = "Page " + std::to_string(page_ + 1);
+        if (builds_.empty()) status += " has no builds with a blueprint to import";
+        status += more ? ".  L / R: newer / older builds" : ".  L: newer builds. This is the last page";
         statusLabel_->setText(status);
     }
 
@@ -160,16 +223,12 @@ void AutobuildCatalogActivity::renderBuilds() {
         }
         if (firstFocusable) break;
     }
-    if (firstFocusable) brls::Application::giveFocus(firstFocusable);
+    brls::Application::giveFocus(firstFocusable ? firstFocusable : numberRow_);
 
     loadThumbnails(loadGeneration_);
 }
 
 void AutobuildCatalogActivity::loadThumbnails(int generation) {
-    // Fetched concurrently on a shared libcurl multi-handle (see
-    // HttpClient::getMany) instead of one full connection+TLS handshake at a
-    // time — the old one-request-at-a-time recursive load was the actual
-    // cause of "icons load oddly slow", not image size or decode cost.
     std::vector<std::string> urls;
     urls.reserve(builds_.size());
     for (const auto& build : builds_) {
@@ -181,12 +240,6 @@ void AutobuildCatalogActivity::loadThumbnails(int generation) {
         brls::sync([this, generation, responses]() {
             if (generation != loadGeneration_) return;
 
-            // Decode/upload staggered across frames, not all in this one
-            // callback — the network fetch above is already concurrent
-            // (fast), but decoding+uploading up to a page's worth of
-            // textures in a single frame is the part that risks a hard
-            // crash (confirmed on real hardware 2026-08-19, see
-            // autobuild_card.hpp).
             std::vector<brls::Image*> thumbs;
             std::vector<std::function<bool(brls::Image*)>> loaders;
             for (size_t i = 0; i < responses.size() && i < rowImages_.size(); ++i) {
@@ -199,18 +252,17 @@ void AutobuildCatalogActivity::loadThumbnails(int generation) {
                 loaders.push_back([body](brls::Image* thumb) { return totk::loadJpegFromMem(thumb, body); });
             }
             totk::ui::applyAutobuildIconsStaggered(thumbs, loaders,
-                                                    [this, generation]() { return generation == loadGeneration_; });
+                                                   [this, generation]() { return generation == loadGeneration_; });
         });
     });
 }
 
-void AutobuildCatalogActivity::openSearch() {
-    brls::Application::getImeManager()->openForText(
-        [this](std::string text) {
-            searchQuery_ = text;
-            loadPage(1);
+void AutobuildCatalogActivity::openByNumber() {
+    brls::Application::getImeManager()->openForNumber(
+        [](long number) {
+            if (number > 0 && number < 100000000) pushAutobuildDetailActivity(static_cast<int>(number));
         },
-        "Search HyruleWorks builds", "", 48, searchQuery_);
+        "Build number", "The number at the end of hyruleworks.com/builds/...", 8);
 }
 
 void pushAutobuildCatalogActivity() {

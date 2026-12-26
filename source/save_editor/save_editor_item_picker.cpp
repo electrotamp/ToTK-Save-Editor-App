@@ -17,8 +17,6 @@ namespace totk::save_editor {
 
 namespace {
 
-// Same locked-zoom tile geometry as the main pouch grid (see save_editor_app.cpp)
-// but square, since picker tiles show icon only — no badge/name row.
 constexpr int kGridColumns = 9;
 constexpr float kTileIconPx = 114.0f;
 constexpr float kTileSize = 123.0f;
@@ -69,42 +67,35 @@ void wireGridFocus(const std::vector<brls::View*>& tiles, int columns) {
     }
 }
 
-// Weapon type, from the id prefix — the only picker category with a clean
-// sub-type signal in the id itself (bows and shields are one flat prefix
-// each, no sub-type marker, so they just sort by name — see applyFilterAndSort).
+// Sort group for a weapon. Bow and shield ids don't say what type they are.
 int weaponTypeBucket(const std::string& id) {
-    if (id.rfind("Weapon_Sword_", 0) == 0) return 0;   // Sword
-    if (id.rfind("Weapon_Lsword_", 0) == 0) return 1;  // Two-Handed
-    if (id.rfind("Weapon_Spear_", 0) == 0) return 2;   // Spear
-    return 3;                                          // boss/cut-content weapons — sink to the bottom
+    if (id.rfind("Weapon_Sword_", 0) == 0) return 0;   // sword
+    if (id.rfind("Weapon_Lsword_", 0) == 0) return 1;  // two-handed
+    if (id.rfind("Weapon_Spear_", 0) == 0) return 2;   // spear
+    return 3;                                          // boss and unused weapons go last
 }
 
-// Fuse Material source bucket, from the id prefix. Mirrors how the game's own
-// material inventory groups things visually; matches the prefix families
-// confirmed against items.json's "materials" category (monster drops are by
-// far the largest group there, hence bucket 0).
+// Sort group for a fuse material, similar to the game's own material list.
 int fuseBucketForId(const std::string& id) {
-    if (id.rfind("Item_Enemy_", 0) == 0) return 0;  // Monster Parts
-    if (id.rfind("Item_Ore_", 0) == 0) return 1;    // Ore & Gems
-    if (id.rfind("Item_Fruit_", 0) == 0 || id.rfind("Item_PlantGet_", 0) == 0 ||
-        id.rfind("Item_Mushroom", 0) == 0 || id.rfind("Item_Plant_", 0) == 0 ||
-        id.rfind("Item_InsectGet_", 0) == 0 || id.rfind("Animal_Insect", 0) == 0) {
-        return 2;  // Plants & Fruit
+    if (id.rfind("Item_Enemy_", 0) == 0) return 0;  // monster parts
+    if (id.rfind("Item_Ore_", 0) == 0) return 1;    // ore and gems
+    if (id.rfind("Item_Fruit_", 0) == 0 || id.rfind("Item_PlantGet_", 0) == 0 || id.rfind("Item_Mushroom", 0) == 0 ||
+        id.rfind("Item_Plant_", 0) == 0 || id.rfind("Item_InsectGet_", 0) == 0 || id.rfind("Animal_Insect", 0) == 0) {
+        return 2;  // plants and fruit
     }
-    if (id.rfind("Item_FishGet_", 0) == 0 || id.rfind("Item_Meat_", 0) == 0) return 3;  // Fish & Meat
-    if (id.find("_Roast") != std::string::npos || id.find("_Chilled") != std::string::npos) return 4;  // Food
-    if (id.rfind("Weapon_", 0) == 0) return 5;  // Weapon Parts (weapons/bows/shields usable as fuse heads)
-    return 6;                                   // anything unmatched (internal/cut-content ids) — sink to the bottom
+    if (id.rfind("Item_FishGet_", 0) == 0 || id.rfind("Item_Meat_", 0) == 0) return 3;                 // fish and meat
+    if (id.find("_Roast") != std::string::npos || id.find("_Chilled") != std::string::npos) return 4;  // food
+    if (id.rfind("Weapon_", 0) == 0) return 5;  // weapons and shields
+    return 6;                                   // internal ids go last
 }
 
 }  // namespace
 
 ItemPickerActivity* ItemPickerActivity::forCategory(std::string category, std::string title,
-                                                     std::function<void(const std::string&)> onSelected) {
+                                                    std::function<void(const std::string&)> onSelected) {
     const auto& catalog = totk::ItemDatabase::instance().pickerItemsForCategory(category);
     return new ItemPickerActivity(std::move(title), std::move(category),
-                                  std::vector<totk::ItemEntry>(catalog.begin(), catalog.end()),
-                                  std::move(onSelected));
+                                  std::vector<totk::ItemEntry>(catalog.begin(), catalog.end()), std::move(onSelected));
 }
 
 ItemPickerActivity* ItemPickerActivity::forMixedGrid(std::string title, std::vector<totk::ItemEntry> items,
@@ -123,9 +114,7 @@ ItemPickerActivity::ItemPickerActivity(std::string title, std::string category, 
 }
 
 void ItemPickerActivity::willDisappear(bool resetState) {
-    // Same reasoning as WeaponsActivity::willDisappear: unsubscribe before teardown
-    // starts, not in the destructor, so a focus reassignment triggered by destroying
-    // a focused tile can't re-fire this global event mid-teardown.
+    // Unsubscribe before teardown, as in TabHostActivity.
     if (focusSubscribed_) {
         brls::Application::getGlobalFocusChangeEvent()->unsubscribe(focusSubscription_);
         focusSubscribed_ = false;
@@ -142,12 +131,8 @@ ItemPickerActivity::~ItemPickerActivity() {
 
 void ItemPickerActivity::selectItem(const std::string& id) {
     TOTK_LOG("editor: picker select id=%s", id.c_str());
-    // Apply the change BEFORE popping, while this picker (and its icon-grid's worth
-    // of atlas-backed Images) is still fully intact. Popping first and mutating in
-    // the completion callback let a second grid rebuild land in the same ~90ms
-    // window as this picker's own teardown — that compressed overlap was the actual
-    // crash, not the picker's teardown by itself (cancelling via B, which does a
-    // single rebuild with no mutation, never crashed).
+    // Apply the change before closing. Doing it afterwards rebuilds the grid behind while this one
+    // is being destroyed, which crashes.
     if (onSelected_) onSelected_(id);
     brls::Application::popActivity(brls::TransitionAnimation::NONE);
 }
@@ -169,9 +154,7 @@ brls::View* ItemPickerActivity::createContentView() {
     hintLabel_->setShrink(0);
     root->addView(hintLabel_);
 
-    // Search bar: a real focusable row the cursor can move up into from the grid
-    // (see the UP/DOWN wiring in populateGrid), not just a button-hint — pressing
-    // A on it opens the same keyboard openSearchKeyboard() always used.
+    // A focusable row, reached by moving up from the grid.
     auto* searchRow = new brls::Box();
     searchRow->setAxis(brls::Axis::ROW);
     searchRow->setWidthPercentage(100);
@@ -205,9 +188,7 @@ brls::View* ItemPickerActivity::createContentView() {
 
     refreshHintText();
 
-    // Detail panel: an in-flow themed box (not an overlay/dialog), matching the
-    // pre-atlas reference's ItemPickerActivity — tracks the focused tile via the
-    // same global-focus-subscribe pattern already proven safe in WeaponsActivity.
+    // Follows the focused tile.
     auto* detailPanel = new brls::Box();
     detailPanel->setAxis(brls::Axis::ROW);
     detailPanel->setWidthPercentage(100);
@@ -262,17 +243,9 @@ brls::View* ItemPickerActivity::createContentView() {
 
     auto* scroll = new brls::ScrollingFrame();
     scroll->setGrow(1.0f);
-    // CENTERED gives per-focus-change scroll tracking for free (Borealis's own
-    // ScrollingFrame::onChildFocusGained -> updateScrolling()), one row at a time.
-    // NATURAL is for free/manual scrolling and doesn't track gamepad focus the same
-    // way — combining it with a hand-rolled focus-follow subscription caused both a
-    // page-jumpy scroll and a crash (see git history: two independent global focus
-    // subscribers, one torn down mid-teardown of the other, use-after-free).
+    // CENTERED keeps the focused row in view on its own; NATURAL only follows manual scrolling.
     scroll->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
-    // See save_editor_app.cpp's matching comment: explicit pixel width (not
-    // width:100%+negative margin, which Yoga's stretch sizing ignored) so the
-    // frame's own right edge — and thus its scrollbar — lands at x=1264
-    // (screenWidth-16), flush with the AppletFrame divider's 30px inset.
+    // In pixels, so the scrollbar lines up with the header's divider.
     scroll->setWidth(1224.0f);
     scroll->setAlignSelf(brls::AlignSelf::FLEX_START);
     scroll->setContentView(buildIconGrid());
@@ -282,8 +255,6 @@ brls::View* ItemPickerActivity::createContentView() {
     totk::ui::setCenteredHeaderTitle(frame, title_);
     frame_ = frame;
     updateClearSearchAction();
-    // Attached to the frame itself, not root — see TabHostActivity's
-    // matching comment (tab_host_activity.cpp) for why.
     totk::ui::attachEditorBackground(frame);
     return frame;
 }
@@ -308,8 +279,7 @@ void ItemPickerActivity::populateGrid(brls::Box* content) {
         empty->setMarginTop(20);
         content->addView(empty);
         tiles_.clear();
-        // The previous grid's tiles are gone (this Box was just cleared by the
-        // caller) — drop the search bar's DOWN route to them before it dangles.
+        // The old tiles are gone, so drop the route that led to them.
         if (searchBar_) searchBar_->setCustomNavigationRoute(brls::FocusDirection::DOWN, searchBar_);
         updateDetailForIndex(0);
         return;
@@ -341,12 +311,9 @@ void ItemPickerActivity::populateGrid(brls::Box* content) {
         tile->setPadding(kTileMargin);
         tile->setCornerRadius(kTileCornerRadius);
         tile->setFocusable(true);
-        // Nearly-invisible tint, not a solid box — matches the pre-atlas reference's
-        // pickers (icon only, no per-tile name/badge; the focused item's name shows
-        // in the hint/detail area, not on the tile itself).
         tile->setBackgroundColor(nvgRGBA(255, 255, 255, 12));
 
-        // "None" entry (empty id, e.g. un-fuse) — no icon lookup, just a label.
+        // The "None" entry has no icon.
         if (item.id.empty()) {
             auto* noneLabel = new brls::Label();
             noneLabel->setFocusable(false);
@@ -362,11 +329,9 @@ void ItemPickerActivity::populateGrid(brls::Box* content) {
             image->setHeight(kTileIconPx);
             image->setFocusable(false);
 
-            // A single category (add-weapon) resolves directly; a mixed grid
-            // (fuse material, spanning weapons/bows/shields/materials/food) has
-            // no per-entry category on ItemEntry, so resolve it from the id.
-            const auto paths = category_.empty() ? db.iconPathCandidatesForId(item.id)
-                                                  : db.iconPathCandidates(category_, item.id);
+            // Fuse materials come from several categories, so theirs is worked out from the id.
+            const auto paths =
+                category_.empty() ? db.iconPathCandidatesForId(item.id) : db.iconPathCandidates(category_, item.id);
             bool iconOk = false;
             for (const auto& path : paths) {
                 if (totk::IconAtlas::instance().apply(image, path)) {
@@ -378,10 +343,7 @@ void ItemPickerActivity::populateGrid(brls::Box* content) {
             if (iconOk) {
                 tile->addView(image);
             } else {
-                // No packed icon for this id (internal/cut-content ids, or ids not
-                // yet given source art — e.g. some enemy-drop materials). Fall back
-                // to the item's name so the tile is still identifiable and usable
-                // instead of rendering blank.
+                // Some ids have no icon; show the name instead.
                 delete image;
                 auto* nameLabel = new brls::Label();
                 nameLabel->setFocusable(false);
@@ -407,8 +369,7 @@ void ItemPickerActivity::populateGrid(brls::Box* content) {
 
     wireGridFocus(tiles, kGridColumns);
 
-    // Route the top row's UP into the search bar (and back down again), instead
-    // of wireGridFocus's default self-loop, so the cursor can actually reach it.
+    // Moving up from the top row leads to the search bar.
     if (searchBar_ && !tiles.empty()) {
         const size_t topRowCount = std::min(tiles.size(), static_cast<size_t>(kGridColumns));
         for (size_t i = 0; i < topRowCount; ++i) {
@@ -488,9 +449,7 @@ void ItemPickerActivity::applyFilterAndSort() {
     std::transform(needle.begin(), needle.end(), needle.begin(), [](unsigned char c) { return std::tolower(c); });
 
     for (const auto& item : baseItems_) {
-        // The pinned "None" entry (fuse-removal) always stays visible, even
-        // while a search query is active, so clearing a fusion is never blocked
-        // by a search that doesn't happen to match "none".
+        // "None" stays visible while searching, so a fusion can always be removed.
         if (item.id.empty() || needle.empty()) {
             items_.push_back(item);
             continue;
@@ -503,13 +462,8 @@ void ItemPickerActivity::applyFilterAndSort() {
     const bool hasNone = !items_.empty() && items_.front().id.empty();
     const auto sortBegin = items_.begin() + (hasNone ? 1 : 0);
 
-    // Fixed, always-on default order per picker — no user-facing sort control.
-    // Fuse Material: grouped by material source (monster parts, ore, plants,
-    // fish/meat, food, weapon parts), alphabetical within each group — mirrors
-    // how the game's own material inventory reads. Weapons: grouped by type
-    // (Sword/Two-Handed/Spear) the same way. Shields/Bows/anything else: name
-    // A-Z, since their ids carry no clean sub-type signal to group by (see
-    // weaponTypeBucket/fuseBucketForId's comments).
+    // Fuse materials and weapons are grouped by type, then by name. Everything else is sorted by
+    // name.
     if (category_.empty()) {
         std::sort(sortBegin, items_.end(), [](const auto& a, const auto& b) {
             const int ba = fuseBucketForId(a.id);
@@ -563,8 +517,8 @@ void ItemPickerActivity::updateDetailForIndex(size_t index) {
     detailIcon_->clear();
     if (!item.id.empty()) {
         auto& db = totk::ItemDatabase::instance();
-        const auto paths = category_.empty() ? db.iconPathCandidatesForId(item.id)
-                                              : db.iconPathCandidates(category_, item.id);
+        const auto paths =
+            category_.empty() ? db.iconPathCandidatesForId(item.id) : db.iconPathCandidates(category_, item.id);
         for (const auto& path : paths) {
             if (totk::IconAtlas::instance().apply(detailIcon_, path)) break;
         }

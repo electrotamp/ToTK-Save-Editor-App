@@ -146,8 +146,10 @@ void WispSimulator::beginExitFade(WispEntity& wisp, const WispProfile& profile) 
 
 void WispSimulator::checkExitFade(WispEntity& wisp, const WispProfile& profile) {
     const float margin = profile.exitMargin;
-    if (flowExitsRight(wisp.gen.flowHeading) && wisp.x[0] > kSimWidth + margin) beginExitFade(wisp, profile);
-    else if (!flowExitsRight(wisp.gen.flowHeading) && wisp.x[0] < -margin) beginExitFade(wisp, profile);
+    if (flowExitsRight(wisp.gen.flowHeading) && wisp.x[0] > kSimWidth + margin)
+        beginExitFade(wisp, profile);
+    else if (!flowExitsRight(wisp.gen.flowHeading) && wisp.x[0] < -margin)
+        beginExitFade(wisp, profile);
 }
 
 void WispSimulator::applyDriftBias(WispEntity& wisp, const WispProfile& profile) const {
@@ -161,8 +163,10 @@ void WispSimulator::applyBandConstraint(WispEntity& wisp, const WispProfile& pro
     const float bandPad = (gen.bandMax - gen.bandMin) * profile.bandSoftPad;
     const float softMin = gen.bandMin + bandPad;
     const float softMax = gen.bandMax - bandPad;
-    if (wisp.y[0] < softMin) wisp.vy += (softMin - wisp.y[0]) * profile.bandSpring * kTick;
-    else if (wisp.y[0] > softMax) wisp.vy -= (wisp.y[0] - softMax) * profile.bandSpring * kTick;
+    if (wisp.y[0] < softMin)
+        wisp.vy += (softMin - wisp.y[0]) * profile.bandSpring * kTick;
+    else if (wisp.y[0] > softMax)
+        wisp.vy -= (wisp.y[0] - softMax) * profile.bandSpring * kTick;
 }
 
 void WispSimulator::clampHeadToBand(WispEntity& wisp, const WispProfile& profile) const {
@@ -200,8 +204,10 @@ void WispSimulator::applyCircleOrbit(WispEntity& wisp, const WispProfile& profil
     }
 
     const float blendStep = kTick / std::max(0.1f, profile.circleBlendTime);
-    if (wisp.circleEngaged) wisp.circleMix = std::min(1.0f, wisp.circleMix + blendStep);
-    else wisp.circleMix = std::max(0.0f, wisp.circleMix - blendStep);
+    if (wisp.circleEngaged)
+        wisp.circleMix = std::min(1.0f, wisp.circleMix + blendStep);
+    else
+        wisp.circleMix = std::max(0.0f, wisp.circleMix - blendStep);
 
     const float mix = wisp.circleMix;
     if (mix <= 0.002f) return;
@@ -231,8 +237,7 @@ void WispSimulator::applyCircleOrbit(WispEntity& wisp, const WispProfile& profil
     wisp.vy = wisp.vy * keep + orbitVy * mix;
     wisp.heading = std::atan2(wisp.vy, wisp.vx);
     wisp.speed = std::max(profile.speedClampMin,
-                          std::min(profile.speedClampMax,
-                                   std::hypot(wisp.vx, wisp.vy) / profile.speedMultiplier));
+                          std::min(profile.speedClampMax, std::hypot(wisp.vx, wisp.vy) / profile.speedMultiplier));
 }
 
 void WispSimulator::smoothWispPoints(WispEntity& wisp, float strength) {
@@ -242,8 +247,10 @@ void WispSimulator::smoothWispPoints(WispEntity& wisp, float strength) {
         wisp.hasSmooth = true;
     }
     for (int i = 0; i < wisp.pointCount; ++i) {
-        wisp.sx[static_cast<size_t>(i)] += (wisp.x[static_cast<size_t>(i)] - wisp.sx[static_cast<size_t>(i)]) * strength;
-        wisp.sy[static_cast<size_t>(i)] += (wisp.y[static_cast<size_t>(i)] - wisp.sy[static_cast<size_t>(i)]) * strength;
+        wisp.sx[static_cast<size_t>(i)] +=
+            (wisp.x[static_cast<size_t>(i)] - wisp.sx[static_cast<size_t>(i)]) * strength;
+        wisp.sy[static_cast<size_t>(i)] +=
+            (wisp.y[static_cast<size_t>(i)] - wisp.sy[static_cast<size_t>(i)]) * strength;
     }
 }
 
@@ -284,8 +291,10 @@ void WispSimulator::spawnWisp(const WispProfile& profile, const WispBandGenerato
     const float padY = (gen.bandMax - gen.bandMin) * profile.spawnPadY;
     const float spawnY = rngRange(gen.bandMin + padY, gen.bandMax - padY);
     float spawnX;
-    if (flowExitsRight(gen.flowHeading)) spawnX = rngRange(-120.0f, -24.0f);
-    else spawnX = rngRange(kSimWidth + 24.0f, kSimWidth + 120.0f);
+    if (flowExitsRight(gen.flowHeading))
+        spawnX = rngRange(-120.0f, -24.0f);
+    else
+        spawnX = rngRange(kSimWidth + 24.0f, kSimWidth + 120.0f);
 
     const float heading = rngRange(0.0f, kPi * 2.0f);
     const float speed = rngRange(profile.speedMin, profile.speedMax) * profile.speedMultiplier;
@@ -372,12 +381,14 @@ void WispSimulator::tick(float /*dt*/) {
         wisp.heading += std::sin(wisp.age * wisp.ripple + wisp.phase) * profile->rippleHeading * kTick;
         wisp.heading += std::cos(wisp.age * wisp.wobble * 1.7f + wisp.phase * 0.6f) * profile->wobbleHeading * kTick;
         wisp.heading += std::sin(wisp.age * wisp.wobble * 2.8f + wisp.phase * 1.4f) * profile->chaosHeading * kTick;
-        if (rngUnit() < profile->headingKickChance) wisp.heading += rngRange(-profile->headingKick, profile->headingKick);
+        if (rngUnit() < profile->headingKickChance)
+            wisp.heading += rngRange(-profile->headingKick, profile->headingKick);
         if (profile->piJumpChance > 0.0f && rngUnit() < profile->piJumpChance) {
             wisp.heading += rngRange(-profile->piJumpMag, profile->piJumpMag) * kPi;
         }
 
-        if (rngUnit() < profile->spinMutateChance) wisp.spinRate += rngRange(-profile->spinMutateAmt, profile->spinMutateAmt);
+        if (rngUnit() < profile->spinMutateChance)
+            wisp.spinRate += rngRange(-profile->spinMutateAmt, profile->spinMutateAmt);
         wisp.spinRate = std::max(profile->spinMin, std::min(profile->spinMax, wisp.spinRate));
 
         wisp.speed += rngRange(-profile->speedJitter, profile->speedJitter) * kTick;
@@ -411,9 +422,9 @@ void WispSimulator::tick(float /*dt*/) {
             wisp.y[static_cast<size_t>(i)] +=
                 (wisp.y[static_cast<size_t>(i - 1)] - wisp.y[static_cast<size_t>(i)]) * profile->tailFollow * kTick;
             const float phase = wisp.age * wisp.ripple + static_cast<float>(i) * 2.05f + wisp.phase;
-            const float orbitR =
-                std::sin(phase) * profile->segRipple + std::cos(phase * 1.37f) * profile->segSway;
-            const float orbitA = wisp.heading + static_cast<float>(i) * profile->segOrbit + std::sin(phase * 0.8f) * 0.6f;
+            const float orbitR = std::sin(phase) * profile->segRipple + std::cos(phase * 1.37f) * profile->segSway;
+            const float orbitA =
+                wisp.heading + static_cast<float>(i) * profile->segOrbit + std::sin(phase * 0.8f) * 0.6f;
             wisp.x[static_cast<size_t>(i)] += std::cos(orbitA) * orbitR * kTick * profile->segScale;
             wisp.y[static_cast<size_t>(i)] += std::sin(orbitA) * orbitR * kTick * profile->segScale;
         }
@@ -461,8 +472,7 @@ void WispSimulator::tick(float /*dt*/) {
 }
 
 void WispSimulator::compactDead() {
-    wisps_.erase(std::remove_if(wisps_.begin(), wisps_.end(),
-                                [](const WispEntity& wisp) { return !wisp.alive; }),
+    wisps_.erase(std::remove_if(wisps_.begin(), wisps_.end(), [](const WispEntity& wisp) { return !wisp.alive; }),
                  wisps_.end());
 }
 

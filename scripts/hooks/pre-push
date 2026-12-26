@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Nothing is pushed unless the release check passes. Turn on once per clone:
+#   git config core.hooksPath scripts/hooks
+mode=(--source-only)
+while read -r _ _ remote_ref _; do
+  [[ "$remote_ref" == refs/tags/v* ]] && mode=()
+done
+cd "$(git rev-parse --show-toplevel)"
+exec python -I scripts/release_check.py "${mode[@]}"

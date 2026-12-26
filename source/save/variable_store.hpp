@@ -3,41 +3,16 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "save/marc_file.hpp"
 
 namespace totk {
 
-struct Vec2 {
-    float x = 0;
-    float y = 0;
-};
-
 struct Vec3 {
     float x = 0;
     float y = 0;
     float z = 0;
-};
-
-enum class VarType {
-    Bool,
-    Int,
-    UInt,
-    Float,
-    Enum,
-    Vector2,
-    Vector3,
-    UInt64,
-    String64,
-    WString16,
-    BoolArray,
-    IntArray,
-    UIntArray,
-    FloatArray,
-    Vector3Array,
-    String64Array,
 };
 
 class VariableStore {
@@ -57,29 +32,20 @@ public:
     size_t resolveArrayPointer(const std::string& hashText);
     std::optional<size_t> tryGetHashOffset(uint32_t hash);
 
-    // One-time full linear pass populating cachedOffsets_ for every entry in
-    // the hash table, instead of the one-at-a-time cache-on-miss behavior
-    // tryGetHashOffset normally relies on. Worth calling before doing many
-    // (tens to hundreds+) lookups against a freshly-constructed instance —
-    // e.g. counting completion flags — where each individual miss would
-    // otherwise re-scan the whole table. No-op after the first call.
+    // Indexes the hash table. Runs on the first lookup.
     void indexAllHashes();
 
-    bool readBool(size_t offset) const;
     int32_t readInt(size_t offset) const;
     uint32_t readUInt(size_t offset) const;
     float readFloat(size_t offset) const;
-    Vec2 readVector2(size_t offset) const;
     Vec3 readVector3(size_t offset) const;
     uint64_t readUInt64(size_t offset) const;
     std::string readString64(size_t offset) const;
     std::string readWString16(size_t offset) const;
 
-    void writeBool(size_t offset, bool value);
     void writeInt(size_t offset, int32_t value);
     void writeUInt(size_t offset, uint32_t value);
     void writeFloat(size_t offset, float value);
-    void writeVector2(size_t offset, const Vec2& value);
     void writeVector3(size_t offset, const Vec3& value);
     void writeUInt64(size_t offset, uint64_t value);
     void writeString64(size_t offset, const std::string& value);
@@ -115,8 +81,12 @@ public:
 private:
     MarcFile& file_;
     size_t hashTableEnd_ = 0x03c800;
-    std::unordered_map<uint32_t, size_t> cachedOffsets_;
-    bool fullyIndexed_ = false;
+    // 0 when the save has no such hash.
+    size_t findHashOffset(uint32_t hash);
+
+    // Maps a hash to its entry number + 1, or 0 when free, with open addressing. The table has about
+    // 30,000 entries, too many for a map that allocates each one.
+    std::vector<uint32_t> index_;
 };
 
 }  // namespace totk

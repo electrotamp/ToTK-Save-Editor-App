@@ -72,7 +72,7 @@ brls::View* EquipmentEditActivity::createContentView() {
 
     headerRow->addView(textColumn);
 
-    // Bows use arrow attachments, not the weapon/shield Fuse save field.
+    // Bows have no fused material.
     if (category_ != "bows") {
         auto* fuseColumn = new brls::Box();
         fuseColumn->setAxis(brls::Axis::COLUMN);
@@ -135,8 +135,6 @@ brls::View* EquipmentEditActivity::createContentView() {
 
     auto* frame = new brls::AppletFrame(root);
     totk::ui::setCenteredHeaderTitle(frame, info.name.empty() ? "Edit Item" : info.name);
-    // Attached to the frame itself, not root — see TabHostActivity's
-    // matching comment (tab_host_activity.cpp) for why.
     totk::ui::attachEditorBackground(frame);
 
     refreshHeader();
@@ -189,13 +187,7 @@ void EquipmentEditActivity::confirmDelete() {
     auto* dialog = new brls::Dialog(prompt);
     dialog->addButton("Cancel", []() {});
     dialog->addButton("Delete", [category, index]() {
-        // Mutate before popping, not after (same reasoning as
-        // ItemPickerActivity::selectItem): TabHostActivity::onResume() rebuilds
-        // the grid synchronously as part of the pop transition. Removing the item
-        // afterward, in a callback deferred an extra frame past the pop, meant the
-        // grid had already rebuilt from the still-stale equipment list by the time
-        // the removal actually happened — the item stayed visible until the next
-        // unrelated rebuild (tab switch, entering/leaving another item).
+        // Before closing, since the grid behind rebuilds as this page closes.
         auto& editor = AppState::instance().editor();
         const bool removed = editor.removeEquipmentItem(category, index);
         TOTK_LOG("editor: delete %s index=%zu removed=%d", category.c_str(), index, removed ? 1 : 0);
@@ -217,9 +209,6 @@ void EquipmentEditActivity::openFusePicker() {
         ItemPickerActivity::forMixedGrid(
             "Fuse Material", std::move(items),
             [this](const std::string& fuseId) {
-                // Runs synchronously, before the picker pops (see
-                // ItemPickerActivity::selectItem) — safe here since this is a normal
-                // main-thread input callback, not the async task loop.
                 auto& editor = AppState::instance().editor();
                 auto& items = editor.equipment()[category_];
                 if (index_ >= items.size()) return;

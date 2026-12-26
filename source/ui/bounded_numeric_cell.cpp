@@ -37,15 +37,13 @@ BoundedNumericCell::BoundedNumericCell() {
             brls::KeyboardKeyDisableBitmask::KEYBOARD_DISABLE_NONE);
         return true;
     });
-    // DetailCell (our base) registers its click action for gamepad A only —
-    // touch taps need an explicit gesture recognizer to reach it (this is how
-    // brls::Button wires itself up too; plain cells don't get one for free).
+    // Borealis cells only react to the A button unless a tap is added.
     this->addGestureRecognizer(new brls::TapGestureRecognizer(this));
 }
 
 void BoundedNumericCell::init(std::string titleText, long value, long minValue, long maxValue,
-                              std::function<long(long)> clampFn, brls::Event<long>::Callback callback,
-                              std::string hint, bool allowNegative) {
+                              std::function<long(long)> clampFn, brls::Event<long>::Callback callback, std::string hint,
+                              bool allowNegative) {
     title->setText(titleText);
     minValue_ = minValue;
     maxValue_ = maxValue;
