@@ -15,8 +15,6 @@ HorseItem createForId(const std::string& id);
 
 void finalizeForStableSave(HorseItem& item, const std::vector<HorseItem>& allHorses, VariableStore* vars);
 
-void syncUsedUidRegistry(VariableStore* vars, const std::vector<HorseItem>& horses);
-
 }  // namespace HorseDefaults
 
 }  // namespace totk

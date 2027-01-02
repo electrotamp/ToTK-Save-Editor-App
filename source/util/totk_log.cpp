@@ -69,4 +69,15 @@ void logSessionStart() {
     logMessage("session start build=%s", TOTK_BUILD_ID);
 }
 
+std::string savePathForLog(const std::string& path) {
+    if (path.rfind("totk:", 0) == 0) return path;
+    size_t end = path.rfind("/slot_0");
+    if (end == std::string::npos) end = path.rfind('/');
+    // The second save file of the Switch 2 Edition is one folder deeper.
+    if (end != std::string::npos && end >= 3 && path.compare(end - 3, 3, "/01") == 0) end -= 3;
+    const size_t start = end == std::string::npos || end == 0 ? std::string::npos : path.rfind('/', end - 1);
+    if (start == std::string::npos) return path;
+    return path.substr(0, start + 1) + "(save name)" + path.substr(end);
+}
+
 }  // namespace totk

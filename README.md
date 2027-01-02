@@ -115,6 +115,8 @@ The Horses tab lists the horses stored in the save. Select a horse with **A** to
 
 Use **+** or **X** to add a horse and **Delete Item** to remove one. As with other categories, the displayed capacity controls how many entries can be held.
 
+In a new game with horses waiting to transfer from *Breath of the Wild*, this tab stays locked until they have arrived. Visit a stable and register a horse in the game first.
+
 ### 10. Autobuild
 
 The Autobuild tab shows the save's builds: up to 8 **Favorites**, as in the game, and the rest of its 30 builds as **History**. Each card can use the game cache's thumbnail or a locally stored preview image when available.
@@ -126,7 +128,7 @@ The Autobuild tab shows the save's builds: up to 8 **Favorites**, as in the game
 3. The build detail screen shows the build name, creator, description, and every available preview image. Use **L/R** there to cycle images.
 4. Press **A** to download and validate the blueprint.
 5. Select one of the 8 Favorites slots, or choose **New History Entry** to add it to History. An occupied Favorite is explicitly marked before you choose it.
-6. The import is saved to the loaded save's Autobuild data. Press **Y** on the main editor when you also need to write the rest of the save.
+6. The import is added to the save you have open. Press **Y** on the main editor to write it to the save.
 
 An internet connection is required only for catalog browsing, images, and downloading online blueprints. Builds without an importable blueprint are excluded from the catalog list.
 

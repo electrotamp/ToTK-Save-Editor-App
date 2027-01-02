@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.1.1
+
+- Fixed horses waiting to transfer from Breath of the Wild being erased when a new game's save was written before the first stable visit. Adding horses took their place, and the stable could show a count like "5/1" and refuse new horses.
+- The Horses tab stays locked until those horses have transferred. Visit a stable and register a horse in the game first.
+- Fixed writing a save with horses overwriting the start of the game's record of scanned amiibo. In a save edited with an earlier version, this could cause amiibo problems in the game, such as one not scanning or being treated as already used. A record that was already overwritten is not repaired.
+- The log on the SD card no longer includes the name of an opened backup, which can contain a console user's name.
+
 ## v1.1.0
 
 - Choose whose save to edit: press Y on the save picker to switch between the console users who have a Tears of the Kingdom save.

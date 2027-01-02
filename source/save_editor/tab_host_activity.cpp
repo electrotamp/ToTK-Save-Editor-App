@@ -40,7 +40,7 @@ bool saveCurrentSave() {
     auto& state = AppState::instance();
     const bool saved = state.editor().saveProgress(state.currentSavePath());
     brls::Application::notify(saved ? "Save written successfully" : "Failed to save");
-    TOTK_LOG("editor: save %s path=%s", saved ? "ok" : "failed", state.currentSavePath().c_str());
+    TOTK_LOG("editor: save %s path=%s", saved ? "ok" : "failed", totk::savePathForLog(state.currentSavePath()).c_str());
     return saved;
 }
 
@@ -59,6 +59,10 @@ constexpr int kAutobuildGridColumns = 3;
 
 bool isEquipmentCategory(const std::string& category) {
     return category == "weapons" || category == "shields" || category == "bows";
+}
+
+bool isHorseImportLocked(const std::string& category) {
+    return category == "horses" && AppState::instance().editor().horseImportPending();
 }
 
 void wireGridFocus(const std::vector<brls::View*>& tiles, int columns) {
@@ -271,6 +275,14 @@ void TabHostActivity::onContentAvailable() {
 }
 
 void TabHostActivity::onResume() {
+    if (currentTabId_ == "horses" && tiles_.empty()) {
+        // Let Borealis restore focus before rebuilding the locked header.
+        const uint32_t generation = buildGeneration_;
+        brls::sync([this, generation]() {
+            if (generation == buildGeneration_) switchToTab(currentTabId_);
+        });
+        return;
+    }
     // Runs when an edit or picker screen closes; rebuild the tab to show what changed.
     switchToTab(currentTabId_);
 }
@@ -406,7 +418,7 @@ void TabHostActivity::wireFrameChrome(const std::string& tabId) {
 
     if (tabId == "stats") {
         setAddAction(false, "", nullptr);
-    } else if (tabId == "credits") {
+    } else if (tabId == "credits" || isHorseImportLocked(tabId)) {
         setAddAction(false, "", nullptr);
     } else if (tabId == "autobuild") {
         setAddAction(true, "Import from SD", [](brls::View*) {
@@ -869,39 +881,42 @@ bool TabHostActivity::pouchAddItem(const std::string& category, const std::strin
 }
 
 void TabHostActivity::buildPouchGrid(const std::string& category) {
-    contentRoot_->clearViews();
     tiles_.clear();
+    contentRoot_->clearViews();
 
     auto* root = contentRoot_;
     auto& editor = AppState::instance().editor();
-    const size_t count = pouchItemCount(category);
-    const size_t cap = pouchCapacity(category);
+    const bool locked = isHorseImportLocked(category);
+    const size_t count = locked ? 0 : pouchItemCount(category);
+    const size_t cap = locked ? 0 : pouchCapacity(category);
     const bool isFull = count >= cap;
 
-    auto* topBar = new brls::Box();
-    topBar->setAxis(brls::Axis::ROW);
-    topBar->setWidthPercentage(100);
-    topBar->setJustifyContent(brls::JustifyContent::FLEX_END);
-    topBar->setAlignItems(brls::AlignItems::CENTER);
-    topBar->setMarginBottom(4);
-    topBar->setShrink(0);
-    topBar->setFocusable(false);
+    if (!locked) {
+        auto* topBar = new brls::Box();
+        topBar->setAxis(brls::Axis::ROW);
+        topBar->setWidthPercentage(100);
+        topBar->setJustifyContent(brls::JustifyContent::FLEX_END);
+        topBar->setAlignItems(brls::AlignItems::CENTER);
+        topBar->setMarginBottom(4);
+        topBar->setShrink(0);
+        topBar->setFocusable(false);
 
-    auto* countLabel = new brls::Label();
-    countLabel->setFontSize(16);
-    countLabel->setTextColor(nvgRGB(200, 200, 200));
-    countLabel->setShrink(0);
-    countLabel->setFocusable(false);
-    countLabel->setText(std::to_string(count) + " / " + std::to_string(cap));
-    topBar->addView(countLabel);
-    root->addView(topBar);
+        auto* countLabel = new brls::Label();
+        countLabel->setFontSize(16);
+        countLabel->setTextColor(nvgRGB(200, 200, 200));
+        countLabel->setShrink(0);
+        countLabel->setFocusable(false);
+        countLabel->setText(std::to_string(count) + " / " + std::to_string(cap));
+        topBar->addView(countLabel);
+        root->addView(topBar);
+    }
 
     auto* headerRow = new brls::Box();
     headerRow->setAxis(brls::Axis::ROW);
     headerRow->setAlignItems(brls::AlignItems::CENTER);
     headerRow->setWidthPercentage(100);
     headerRow->setMarginBottom(8);
-    headerRow->setFocusable(false);
+    headerRow->setFocusable(locked);
 
     headerIcon_ = new brls::Image();
     headerIcon_->setScalingType(brls::ImageScalingType::FIT);
@@ -929,6 +944,22 @@ void TabHostActivity::buildPouchGrid(const std::string& category) {
 
     headerRow->addView(headerText);
     root->addView(headerRow);
+
+    if (locked) {
+        headerName_->setText("Horses are locked for now");
+        headerText->setShrink(1.0f);
+        headerSubtitle_->setSingleLine(false);
+        headerSubtitle_->setText(
+            "Visit a stable and register a horse in the game first, "
+            "so your Breath of the Wild horses can transfer.");
+
+        brls::Application::giveFocus(headerRow);
+        const uint32_t generation = buildGeneration_;
+        brls::sync([this, generation, headerRow]() {
+            if (generation == buildGeneration_) brls::Application::giveFocus(headerRow);
+        });
+        return;
+    }
 
     if (count == 0) {
         headerName_->setText("No " + pouchEmptyPlural(category));
@@ -1035,6 +1066,7 @@ void TabHostActivity::buildPouchGrid(const std::string& category) {
 
         const size_t itemIndex = i;
         tile->registerAction("Select", brls::BUTTON_A, [this, category, itemIndex](brls::View*) {
+            if (isHorseImportLocked(category)) return true;
             brls::Application::pushActivity(new PouchEditActivity(category, itemIndex),
                                             brls::TransitionAnimation::NONE);
             return true;
@@ -1081,6 +1113,7 @@ void TabHostActivity::updatePouchHeader(size_t index) {
 }
 
 void TabHostActivity::openPouchAddPicker(const std::string& category) {
+    if (isHorseImportLocked(category)) return;
     brls::Application::pushActivity(
         save_editor::ItemPickerActivity::forCategory(
             category, "Add " + pouchDisplaySingular(category),

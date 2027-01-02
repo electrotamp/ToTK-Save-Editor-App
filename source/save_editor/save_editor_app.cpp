@@ -545,7 +545,7 @@ brls::Box* PickerActivity::makeSlotRow(const totk::SaveSlotInfo& slot) {
 
     card->registerAction("Open", brls::BUTTON_A, [slot](brls::View*) {
         const std::string path = slot.progressPath;
-        TOTK_LOG("editor: slot pick slot_%d path=%s", slot.slotIndex, path.c_str());
+        TOTK_LOG("editor: slot pick slot_%d path=%s", slot.slotIndex, totk::savePathForLog(path).c_str());
         brls::Application::blockInputs(true);
 
         // Load on the main thread, next frame. Background tasks have a small stack and don't catch
@@ -557,7 +557,7 @@ brls::Box* PickerActivity::makeSlotRow(const totk::SaveSlotInfo& slot) {
 
             if (!loaded) {
                 brls::Application::notify("Failed to load save");
-                TOTK_LOG("editor: load failed %s", path.c_str());
+                TOTK_LOG("editor: load failed %s", totk::savePathForLog(path).c_str());
                 return;
             }
 
@@ -586,7 +586,7 @@ void PickerActivity::deferLoadThumbnails(size_t index, uint32_t generation) {
         totk::CaptionMetadata caption;
         if (totk::CaptionParser::loadFromFile(pending.captionPath, caption, /*includeThumbnail=*/true) &&
             !totk::loadJpegFromMem(pending.image, caption.thumbnailJpeg)) {
-            TOTK_LOG("editor: slot thumb decode failed %s", pending.captionPath.c_str());
+            TOTK_LOG("editor: slot thumb decode failed %s", totk::savePathForLog(pending.captionPath).c_str());
         }
     }
 

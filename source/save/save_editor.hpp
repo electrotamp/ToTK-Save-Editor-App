@@ -135,6 +135,7 @@ public:
     size_t stackSlotCapacity(const std::string& category) const;
     size_t armorCapacity() const;
     size_t horseCapacity() const;
+    bool horseImportPending() const noexcept;
 
     VariableStore& vars() { return *vars_; }
     MarcFile& file() { return file_; }
@@ -196,6 +197,7 @@ private:
     void loadGuids();
     void loadStats();
     void loadPouches();
+    void loadHorses();
     void loadAutobuilder();
     void saveHorses();
     size_t offsetFor(const std::string& key) const;

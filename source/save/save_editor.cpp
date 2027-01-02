@@ -71,8 +71,8 @@ bool SaveEditor::loadProgress(const std::string& path) {
         vars_ = std::make_unique<VariableStore>(file_);
         vars_->resetCache();
         if (!validateAndIndex()) return false;
-        reloadFromFile();
         loaded_ = true;
+        reloadFromFile();
         return true;
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "SaveEditor::loadProgress failed: %s\n", ex.what());
@@ -140,7 +140,7 @@ bool SaveEditor::saveProgress(const std::string& path) {
         applyEditsToFile();
         const std::string outPath = path.empty() ? loadedPath_ : path;
         if (!file_.saveToFile(outPath)) {
-            TOTK_LOG("saveProgress: write failed path=%s", outPath.c_str());
+            TOTK_LOG("saveProgress: write failed path=%s", savePathForLog(outPath).c_str());
             return false;
         }
         if (outPath.rfind("totk:", 0) == 0) {
@@ -150,7 +150,7 @@ bool SaveEditor::saveProgress(const std::string& path) {
             }
         }
         if (trackingChanges_) unchangedFingerprint_ = fileFingerprint();
-        TOTK_LOG("saveProgress ok path=%s rupees=%u", outPath.c_str(), stats_.rupees);
+        TOTK_LOG("saveProgress ok path=%s rupees=%u", savePathForLog(outPath).c_str(), stats_.rupees);
         return true;
     } catch (const std::exception& ex) {
         TOTK_LOG("saveProgress failed: %s", ex.what());
@@ -392,6 +392,11 @@ void SaveEditor::loadPouches() {
         stackItems_["devices"].push_back(item);
     }
 
+    if (!horseImportPending()) loadHorses();
+    GameLimits::clampAllPouches(equipment_, stackItems_, armors_, horses_);
+}
+
+void SaveEditor::loadHorses() {
     try {
         const auto horseIds = vars_->readString64Array(vars_->resolveArrayPointer("OwnedHorseList.ActorName"));
         const auto horseNames = vars_->readWString16Array(vars_->resolveArrayPointer("OwnedHorseList.Name"));
@@ -480,10 +485,8 @@ void SaveEditor::loadPouches() {
             horses_.push_back(item);
         }
     } catch (const std::exception& ex) {
-        TOTK_LOG("loadPouches horses skipped: %s", ex.what());
+        TOTK_LOG("loadHorses skipped: %s", ex.what());
     }
-
-    GameLimits::clampAllPouches(equipment_, stackItems_, armors_, horses_);
 }
 
 void SaveEditor::loadAutobuilder() {
@@ -720,6 +723,8 @@ void SaveEditor::saveAllPouches() {
 }
 
 void SaveEditor::saveHorses() {
+    if (horseImportPending()) return;
+
     const auto arrayPtr = [this](const std::string& key) { return vars_->resolveArrayPointer(key); };
     const size_t maxSize = vars_->readString64Array(arrayPtr("OwnedHorseList.ActorName")).size();
     if (maxSize == 0) return;
@@ -902,8 +907,6 @@ void SaveEditor::saveHorses() {
     vars_->writeUIntArray(arrayPtr("OwnedHorseList.Hair.SecondaryColor.Blue"), hairSecondaryBlue);
     vars_->writeUInt64Array(arrayPtr("OwnedHorseList.UidHash"), uids);
     vars_->writeIntArray(arrayPtr("OwnedHorseList.RoomID"), rooms);
-
-    HorseDefaults::syncUsedUidRegistry(vars_.get(), horses_);
 }
 
 void SaveEditor::saveAutobuilder() {
@@ -1028,6 +1031,17 @@ size_t SaveEditor::horseCapacity() const {
     }
 }
 
+bool SaveEditor::horseImportPending() const noexcept {
+    if (!loaded_ || !vars_) return false;
+    try {
+        const auto exists = vars_->tryGetHashOffset(0x4c67bebb);    // IsExistImportHorse
+        const auto finished = vars_->tryGetHashOffset(0xd28303de);  // IsFinishImportHorse
+        return exists && finished && vars_->readUInt(*exists) != 0 && vars_->readUInt(*finished) == 0;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool SaveEditor::addEquipmentItem(const std::string& category, const std::string& id) {
     if (id.empty() || !equipment_.count(category)) return false;
     if (equipment_[category].size() >= equipmentCapacity(category)) return false;
@@ -1102,7 +1116,7 @@ bool SaveEditor::addArmorItem(const std::string& id) {
 }
 
 bool SaveEditor::addHorseItem(const std::string& id) {
-    if (id.empty() || !loaded_ || !vars_) return false;
+    if (id.empty() || !loaded_ || !vars_ || horseImportPending()) return false;
     if (horses_.size() >= horseCapacity()) return false;
 
     HorseItem item = HorseDefaults::createForId(id);
@@ -1134,7 +1148,7 @@ bool SaveEditor::removeArmorItem(size_t index) {
 }
 
 bool SaveEditor::removeHorseItem(size_t index) {
-    if (index >= horses_.size()) return false;
+    if (horseImportPending() || index >= horses_.size()) return false;
     horses_.erase(horses_.begin() + static_cast<std::ptrdiff_t>(index));
     return true;
 }

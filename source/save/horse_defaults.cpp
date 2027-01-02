@@ -308,29 +308,5 @@ void finalizeForStableSave(HorseItem& item, const std::vector<HorseItem>& allHor
     GameLimits::clampHorseItem(item);
 }
 
-void syncUsedUidRegistry(VariableStore* vars, const std::vector<HorseItem>& horses) {
-    if (!vars) return;
-
-    try {
-        auto registry = vars->readUInt64Array(vars->resolveArrayPointer("Horse_UsedAmiiboUidHash"));
-        std::unordered_set<uint64_t> known(registry.begin(), registry.end());
-        bool changed = false;
-
-        for (const auto& horse : horses) {
-            if (horse.amiiboUid == 0 || known.count(horse.amiiboUid) != 0) {
-                continue;
-            }
-            registry.push_back(horse.amiiboUid);
-            known.insert(horse.amiiboUid);
-            changed = true;
-        }
-
-        if (changed) {
-            vars->writeUInt64Array(vars->resolveArrayPointer("Horse_UsedAmiiboUidHash"), registry);
-        }
-    } catch (...) {
-    }
-}
-
 }  // namespace HorseDefaults
 }  // namespace totk

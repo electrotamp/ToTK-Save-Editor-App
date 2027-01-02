@@ -7,7 +7,7 @@ include(${BOREALIS_LIBRARY}/cmake/toolchain.cmake)
 # Windows: devkitPro's make can't read the dependency files the compiler writes.
 set(CMAKE_DEPENDS_USE_COMPILER OFF)
 
-project(totk_save_editor VERSION 1.1.0)
+project(totk_save_editor VERSION 1.1.1)
 
 option(TOTK_NXLINK_DEBUG "Send the log to nxlink on a PC, and build without optimization" OFF)
 
